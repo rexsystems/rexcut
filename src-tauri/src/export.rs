@@ -1,0 +1,636 @@
+//! Rendering a timeline to a file with a single FFmpeg filter graph.
+//!
+//! The frontend sends a flattened description of the timeline: visual layers
+//! from bottom to top and the audio clips. Text is rasterised by the frontend
+//! with the same code the preview uses, so exported text matches the preview
+//! exactly and no font files are needed here.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+
+use crate::ffmpeg::{Ffmpeg, run_with_progress};
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LayerKind {
+    Video,
+    Image,
+    /// Full-frame transparent PNG (rendered text) placed at 0,0 without transforms.
+    Frame,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Layer {
+    pub kind: LayerKind,
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Base64 PNG for `Frame` layers.
+    #[serde(default)]
+    pub png: Option<String>,
+    pub start: f64,
+    pub duration: f64,
+    #[serde(default)]
+    pub in_point: f64,
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default)]
+    pub src_width: u32,
+    #[serde(default)]
+    pub src_height: u32,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    /// Offset of the layer centre from the canvas centre, as a fraction of canvas width/height.
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Degrees, clockwise.
+    #[serde(default)]
+    pub rotation: f64,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub brightness: f64,
+    #[serde(default = "one")]
+    pub contrast: f64,
+    #[serde(default = "one")]
+    pub saturation: f64,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioClip {
+    pub path: String,
+    pub start: f64,
+    pub duration: f64,
+    #[serde(default)]
+    pub in_point: f64,
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default = "one")]
+    pub volume: f64,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Codec {
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
+    Prores,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRequest {
+    pub output: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration: f64,
+    #[serde(default = "black")]
+    pub background: String,
+    pub codec: Codec,
+    pub quality: Quality,
+    #[serde(default)]
+    pub hardware: bool,
+    #[serde(default = "audio_kbps")]
+    pub audio_bitrate: u32,
+    pub layers: Vec<Layer>,
+    pub audio: Vec<AudioClip>,
+}
+
+fn one() -> f64 { 1.0 }
+fn black() -> String { "#000000".into() }
+fn audio_kbps() -> u32 { 192 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    pub progress: f64,
+    pub speed: f64,
+    pub eta_seconds: Option<f64>,
+}
+
+/// Hardware encoders that were verified to actually work on this machine.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSupport {
+    pub encoders: Vec<String>,
+}
+
+const HW_CANDIDATES: &[(&str, Codec)] = &[
+    ("h264_nvenc", Codec::H264),
+    ("hevc_nvenc", Codec::Hevc),
+    ("av1_nvenc", Codec::Av1),
+    ("h264_videotoolbox", Codec::H264),
+    ("hevc_videotoolbox", Codec::Hevc),
+    ("h264_qsv", Codec::H264),
+    ("hevc_qsv", Codec::Hevc),
+    ("av1_qsv", Codec::Av1),
+    ("h264_amf", Codec::H264),
+    ("hevc_amf", Codec::Hevc),
+    ("av1_amf", Codec::Av1),
+    ("h264_vaapi", Codec::H264),
+    ("hevc_vaapi", Codec::Hevc),
+    ("av1_vaapi", Codec::Av1),
+];
+
+const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
+
+/// Listing an encoder does not mean the GPU/driver supports it, so each one is test-encoded.
+pub async fn detect_hardware(ff: Arc<Ffmpeg>) -> HardwareSupport {
+    let names: Vec<&'static str> = HW_CANDIDATES.iter().filter(|(n, _)| ff.has_encoder(n)).map(|(n, _)| *n).collect();
+    let tests = names.into_iter().map(|name| {
+        let ff = ff.clone();
+        async move {
+        let mut args: Vec<OsString> = Vec::new();
+        let vaapi = name.ends_with("_vaapi");
+        if vaapi {
+            if !Path::new(VAAPI_DEVICE).exists() {
+                return None;
+            }
+            args.extend(["-vaapi_device", VAAPI_DEVICE].map(OsString::from));
+        }
+        args.extend(["-f", "lavfi", "-i", "color=s=640x360:r=30:d=0.2"].map(OsString::from));
+        if vaapi {
+            args.extend(["-vf", "format=nv12,hwupload"].map(OsString::from));
+        } else {
+            args.extend(["-pix_fmt", "yuv420p"].map(OsString::from));
+        }
+        args.extend(["-c:v", name, "-f", "null", "-"].map(OsString::from));
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(8), ff.run(&args)).await;
+        matches!(ok, Ok(Ok(()))).then(|| name.to_string())
+        }
+    });
+    let encoders = futures_join_all(tests).await.into_iter().flatten().collect();
+    HardwareSupport { encoders }
+}
+
+async fn futures_join_all<F: std::future::Future>(futs: impl Iterator<Item = F>) -> Vec<F::Output>
+where
+    F: Send + 'static,
+    F::Output: Send + 'static,
+{
+    let mut set = tokio::task::JoinSet::new();
+    let mut n = 0;
+    for (i, f) in futs.enumerate() {
+        set.spawn(async move { (i, f.await) });
+        n += 1;
+    }
+    let mut out: Vec<Option<F::Output>> = (0..n).map(|_| None).collect();
+    while let Some(Ok((i, v))) = set.join_next().await {
+        out[i] = Some(v);
+    }
+    out.into_iter().flatten().collect()
+}
+
+struct Encoder {
+    name: String,
+    /// Args placed before the inputs (hardware device setup).
+    global: Vec<String>,
+    args: Vec<String>,
+    /// Filter applied to the final video stream.
+    tail_filter: String,
+}
+
+fn pick_encoder(ff: &Ffmpeg, req: &ExportRequest, hw: &HardwareSupport) -> Result<Encoder> {
+    let q = |h: u32, m: u32, l: u32| match req.quality {
+        Quality::High => h,
+        Quality::Medium => m,
+        Quality::Low => l,
+    }
+    .to_string();
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+    if req.hardware && req.codec != Codec::Prores && req.codec != Codec::Vp9 {
+        let prefix = match req.codec {
+            Codec::H264 => "h264_",
+            Codec::Hevc => "hevc_",
+            Codec::Av1 => "av1_",
+            _ => unreachable!(),
+        };
+        if let Some(name) = hw.encoders.iter().find(|e| e.starts_with(prefix)) {
+            let backend = name.rsplit('_').next().unwrap_or_default();
+            let cq = q(19, 24, 30);
+            let mut enc = Encoder { name: name.clone(), global: vec![], args: vec![], tail_filter: "format=yuv420p".into() };
+            match backend {
+                "nvenc" => enc.args = s(&["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", &cq, "-b:v", "0"]),
+                "qsv" => enc.args = s(&["-preset", "medium", "-global_quality", &cq]),
+                "amf" => enc.args = s(&["-quality", "quality", "-rc", "cqp", "-qp_i", &cq, "-qp_p", &cq]),
+                "videotoolbox" => enc.args = s(&["-q:v", &q(70, 58, 45), "-allow_sw", "1"]),
+                "vaapi" => {
+                    enc.global = s(&["-vaapi_device", VAAPI_DEVICE]);
+                    enc.args = s(&["-rc_mode", "CQP", "-qp", &cq]);
+                    enc.tail_filter = "format=nv12,hwupload".into();
+                }
+                _ => {}
+            }
+            if req.codec == Codec::Hevc {
+                enc.args.extend(s(&["-tag:v", "hvc1"]));
+            }
+            return Ok(enc);
+        }
+    }
+
+    let need = |name: &str| -> Result<String> {
+        if ff.has_encoder(name) { Ok(name.to_string()) } else { bail!("this FFmpeg build has no {name} encoder") }
+    };
+    let enc = match req.codec {
+        Codec::H264 => {
+            let preset = match req.quality { Quality::High => "medium", Quality::Medium => "fast", Quality::Low => "veryfast" };
+            Encoder {
+                name: need("libx264")?,
+                global: vec![],
+                args: s(&["-preset", preset, "-crf", &q(18, 23, 28), "-profile:v", "high"]),
+                tail_filter: "format=yuv420p".into(),
+            }
+        }
+        Codec::Hevc => Encoder {
+            name: need("libx265")?,
+            global: vec![],
+            args: s(&["-preset", "fast", "-crf", &q(20, 26, 31), "-tag:v", "hvc1"]),
+            tail_filter: "format=yuv420p".into(),
+        },
+        Codec::Av1 => Encoder {
+            name: need("libsvtav1")?,
+            global: vec![],
+            args: s(&["-preset", &q(6, 8, 10), "-crf", &q(28, 35, 42)]),
+            tail_filter: "format=yuv420p".into(),
+        },
+        Codec::Vp9 => Encoder {
+            name: need("libvpx-vp9")?,
+            global: vec![],
+            args: s(&["-crf", &q(24, 32, 40), "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "3"]),
+            tail_filter: "format=yuv420p".into(),
+        },
+        Codec::Prores => Encoder {
+            name: need("prores_ks")?,
+            global: vec![],
+            args: s(&["-profile:v", &q(3, 2, 0), "-vendor", "apl0"]),
+            tail_filter: "format=yuv422p10le".into(),
+        },
+    };
+    Ok(enc)
+}
+
+/// Collects inputs, reusing one input when the same file segment feeds both a video layer and an audio clip.
+#[derive(Default)]
+struct Inputs {
+    args: Vec<OsString>,
+    index: HashMap<String, usize>,
+    count: usize,
+}
+
+impl Inputs {
+    fn add(&mut self, key: String, args: Vec<OsString>) -> usize {
+        if let Some(&i) = self.index.get(&key) {
+            return i;
+        }
+        self.args.extend(args);
+        let i = self.count;
+        self.count += 1;
+        self.index.insert(key, i);
+        i
+    }
+}
+
+fn f(v: f64) -> String {
+    format!("{:.6}", v).trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn atempo_chain(mut speed: f64) -> String {
+    let mut parts = Vec::new();
+    while speed > 2.0 {
+        parts.push("atempo=2".to_string());
+        speed /= 2.0;
+    }
+    while speed < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        speed /= 0.5;
+    }
+    if (speed - 1.0).abs() > 1e-6 {
+        parts.push(format!("atempo={}", f(speed)));
+    }
+    parts.join(",")
+}
+
+fn color_hex(c: &str) -> String {
+    let hex: String = c.trim_start_matches('#').chars().filter(|c| c.is_ascii_hexdigit()).take(6).collect();
+    if hex.len() == 6 { format!("0x{hex}") } else { "0x000000".into() }
+}
+
+fn contain(sw: u32, sh: u32, w: u32, h: u32) -> (f64, f64) {
+    if sw == 0 || sh == 0 {
+        return (w as f64, h as f64);
+    }
+    let k = (w as f64 / sw as f64).min(h as f64 / sh as f64);
+    (sw as f64 * k, sh as f64 * k)
+}
+
+fn even(v: f64) -> u32 {
+    ((v.round() as u32).max(2) + 1) & !1
+}
+
+/// Builds the ffmpeg argument list and filter graph. Split out from `run` so it can be unit-tested.
+fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result<(Vec<OsString>, String)> {
+    if req.width < 16 || req.height < 16 || req.duration <= 0.0 {
+        bail!("nothing to export");
+    }
+    let (w, h, fps, total) = (req.width, req.height, req.fps.clamp(1.0, 240.0), req.duration);
+    let mut inputs = Inputs::default();
+    let mut graph = String::new();
+
+    writeln!(graph, "color=c={}:s={w}x{h}:r={}:d={},format=yuv420p[base0];", color_hex(&req.background), f(fps), f(total))?;
+
+    let mut last = "base0".to_string();
+    for (n, l) in req.layers.iter().enumerate() {
+        if l.duration <= 0.0 || l.start >= total {
+            continue;
+        }
+        let dur = l.duration.min(total - l.start);
+        let speed = l.speed.clamp(0.05, 100.0);
+        let idx = match l.kind {
+            LayerKind::Video => {
+                let path = l.path.as_deref().context("video layer without a path")?;
+                let src_dur = dur * speed;
+                inputs.add(
+                    format!("{path}|{}|{}", f(l.in_point), f(src_dur)),
+                    vec!["-ss".into(), f(l.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), path.into()],
+                )
+            }
+            LayerKind::Image | LayerKind::Frame => {
+                let path: PathBuf = match (&l.png, &l.path) {
+                    (Some(b64), _) => {
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim_start_matches("data:image/png;base64,"))?;
+                        let p = work.join(format!("layer_{n}.png"));
+                        std::fs::write(&p, bytes)?;
+                        p
+                    }
+                    (None, Some(p)) => PathBuf::from(p),
+                    _ => bail!("image layer without data"),
+                };
+                inputs.add(
+                    format!("img{n}"),
+                    vec!["-loop".into(), "1".into(), "-framerate".into(), f(fps).into(), "-t".into(), f(dur).into(), "-i".into(), path.into()],
+                )
+            }
+        };
+
+        let mut chain = format!("[{idx}:v]");
+        match l.kind {
+            LayerKind::Video => write!(chain, "setpts=(PTS-STARTPTS)/{},fps={},", f(speed), f(fps))?,
+            _ => chain.push_str("setpts=PTS-STARTPTS,"),
+        }
+        if l.kind != LayerKind::Frame {
+            let (cw, ch) = contain(l.src_width, l.src_height, w, h);
+            let sc = l.scale.clamp(0.01, 20.0);
+            write!(chain, "scale={}:{}:flags=bicubic,", even(cw * sc), even(ch * sc))?;
+            if l.brightness.abs() > 1e-3 || (l.contrast - 1.0).abs() > 1e-3 || (l.saturation - 1.0).abs() > 1e-3 {
+                write!(chain, "eq=brightness={}:contrast={}:saturation={},", f(l.brightness.clamp(-1.0, 1.0)), f(l.contrast.clamp(0.0, 3.0)), f(l.saturation.clamp(0.0, 3.0)))?;
+            }
+        }
+        chain.push_str("format=rgba,");
+        if l.flip_h {
+            chain.push_str("hflip,");
+        }
+        if l.kind != LayerKind::Frame && l.rotation.rem_euclid(360.0).abs() > 1e-3 {
+            let rad = l.rotation.to_radians();
+            write!(chain, "rotate=a={}:ow=rotw({}):oh=roth({}):c=none,", f(rad), f(rad), f(rad))?;
+        }
+        if l.opacity < 0.999 {
+            write!(chain, "colorchannelmixer=aa={},", f(l.opacity.clamp(0.0, 1.0)))?;
+        }
+        if l.fade_in > 0.0 {
+            write!(chain, "fade=t=in:st=0:d={}:alpha=1,", f(l.fade_in.min(dur)))?;
+        }
+        if l.fade_out > 0.0 {
+            let d = l.fade_out.min(dur);
+            write!(chain, "fade=t=out:st={}:d={}:alpha=1,", f(dur - d), f(d))?;
+        }
+        write!(chain, "trim=duration={},setpts=PTS+{}/TB[v{n}];", f(dur), f(l.start))?;
+        graph.push_str(&chain);
+
+        let (x, y) = if l.kind == LayerKind::Frame {
+            ("0".to_string(), "0".to_string())
+        } else {
+            (format!("(W-w)/2+{}", f(l.x * w as f64)), format!("(H-h)/2+{}", f(l.y * h as f64)))
+        };
+        let next = format!("b{n}");
+        writeln!(
+            graph,
+            "[{last}][v{n}]overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{},{})'[{next}];",
+            f(l.start),
+            f(l.start + dur)
+        )?;
+        last = next;
+    }
+    writeln!(graph, "[{last}]{}[vout];", enc.tail_filter)?;
+
+    writeln!(graph, "anullsrc=r=48000:cl=stereo,atrim=0:{}[asil];", f(total))?;
+    let mut mix = vec!["[asil]".to_string()];
+    for (n, a) in req.audio.iter().enumerate() {
+        if a.duration <= 0.0 || a.start >= total || a.volume <= 0.0 {
+            continue;
+        }
+        let dur = a.duration.min(total - a.start);
+        let speed = a.speed.clamp(0.05, 100.0);
+        let src_dur = dur * speed;
+        let idx = inputs.add(
+            format!("{}|{}|{}", a.path, f(a.in_point), f(src_dur)),
+            vec!["-ss".into(), f(a.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), a.path.clone().into()],
+        );
+        let mut chain = format!("[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,");
+        let tempo = atempo_chain(speed);
+        if !tempo.is_empty() {
+            write!(chain, "{tempo},")?;
+        }
+        write!(chain, "atrim=0:{},volume={},", f(dur), f(a.volume.clamp(0.0, 10.0)))?;
+        if a.fade_in > 0.0 {
+            write!(chain, "afade=t=in:st=0:d={},", f(a.fade_in.min(dur)))?;
+        }
+        if a.fade_out > 0.0 {
+            let d = a.fade_out.min(dur);
+            write!(chain, "afade=t=out:st={}:d={},", f(dur - d), f(d))?;
+        }
+        let ms = (a.start * 1000.0).round() as i64;
+        writeln!(chain, "adelay={ms}:all=1[a{n}];")?;
+        graph.push_str(&chain);
+        mix.push(format!("[a{n}]"));
+    }
+    writeln!(graph, "{}amix=inputs={}:normalize=0:dropout_transition=0,atrim=0:{}[aout]", mix.join(""), mix.len(), f(total))?;
+
+    let out_ext = Path::new(&req.output).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let audio_codec: &[&str] = match (out_ext.as_str(), req.codec) {
+        (_, Codec::Prores) => &["-c:a", "pcm_s16le"],
+        ("webm", _) => &["-c:a", "libopus"],
+        _ => &["-c:a", "aac"],
+    };
+
+    let script = work.join("graph.txt");
+    std::fs::write(&script, &graph)?;
+
+    let mut args: Vec<OsString> = enc.global.iter().map(OsString::from).collect();
+    args.extend(inputs.args);
+    args.push(ff.filter_script_flag().into());
+    args.push(script.into());
+    args.extend(["-map", "[vout]", "-map", "[aout]", "-c:v"].map(OsString::from));
+    args.push(enc.name.clone().into());
+    args.extend(enc.args.iter().map(OsString::from));
+    args.extend(["-r".into(), f(fps).into()]);
+    args.extend(audio_codec.iter().map(OsString::from));
+    if audio_codec[1] != "pcm_s16le" {
+        args.extend(["-b:a".into(), format!("{}k", req.audio_bitrate.clamp(64, 512)).into()]);
+    }
+    args.extend(["-t".into(), f(total).into()]);
+    if matches!(out_ext.as_str(), "mp4" | "mov" | "m4v") {
+        args.extend(["-movflags", "+faststart"].map(OsString::from));
+    }
+    args.push(req.output.clone().into());
+    Ok((args, graph))
+}
+
+pub async fn run(
+    ff: Arc<Ffmpeg>,
+    hw: HardwareSupport,
+    req: ExportRequest,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(ExportProgress),
+) -> Result<()> {
+    let work = std::env::temp_dir().join(format!("rexcut-export-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    std::fs::create_dir_all(&work)?;
+    let enc = pick_encoder(&ff, &req, &hw)?;
+    let (args, _graph) = build(&req, &ff, &enc, &work)?;
+
+    let total = req.duration;
+    let started = std::time::Instant::now();
+    let res = run_with_progress(&ff, &args, Some(cancel.clone()), |t, speed| {
+        let progress = (t / total).clamp(0.0, 1.0);
+        let elapsed = started.elapsed().as_secs_f64();
+        let eta = (progress > 0.02).then(|| elapsed / progress - elapsed);
+        on_progress(ExportProgress { progress, speed, eta_seconds: eta });
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&work);
+    if res.is_err() && cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&req.output);
+        bail!("cancelled");
+    }
+    if res.is_err() {
+        let _ = std::fs::remove_file(&req.output);
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atempo_splits_extreme_speeds() {
+        assert_eq!(atempo_chain(1.0), "");
+        assert_eq!(atempo_chain(4.0), "atempo=2,atempo=2");
+        assert_eq!(atempo_chain(0.25), "atempo=0.5,atempo=0.5");
+        assert_eq!(atempo_chain(1.5), "atempo=1.5");
+    }
+
+    #[test]
+    fn number_formatting_is_compact() {
+        assert_eq!(f(2.0), "2");
+        assert_eq!(f(0.5), "0.5");
+        assert_eq!(f(1.0 / 3.0), "0.333333");
+    }
+
+    #[test]
+    fn even_rounds_up_to_even() {
+        assert_eq!(even(1919.6), 1920);
+        assert_eq!(even(1081.0), 1082);
+        assert_eq!(even(0.2), 2);
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    /// End-to-end render through a real FFmpeg; skipped when FFmpeg is not installed.
+    #[tokio::test]
+    async fn renders_layers_text_and_audio() {
+        let Ok(ff) = Ffmpeg::locate().await else { return };
+        let dir = std::env::temp_dir().join("rexcut-test-render");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.mp4");
+        ff.run(&[
+            "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4",
+            "-f", "lavfi", "-i", "sine=f=440:d=4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+        ].map(OsString::from).into_iter().chain([src.clone().into()]).collect::<Vec<_>>()).await.unwrap();
+        let png = dir.join("text.png");
+        ff.run(&["-f", "lavfi", "-i", "color=c=white@0.5:s=320x180,format=rgba", "-frames:v", "1"].map(OsString::from).into_iter().chain([png.clone().into()]).collect::<Vec<_>>()).await.unwrap();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&png).unwrap());
+
+        let p = src.to_string_lossy().to_string();
+        let video = |start: f64, in_point: f64, speed: f64, rot: f64, scale: f64| Layer {
+            kind: LayerKind::Video, path: Some(p.clone()), png: None, start, duration: 2.0, in_point, speed,
+            src_width: 640, src_height: 360, opacity: 0.8, x: 0.1, y: -0.1, scale, rotation: rot, flip_h: rot > 0.0,
+            brightness: 0.1, contrast: 1.2, saturation: 1.3, fade_in: 0.3, fade_out: 0.3,
+        };
+        let out = dir.join("out.mp4");
+        let req = ExportRequest {
+            output: out.to_string_lossy().to_string(),
+            width: 720, height: 1280, fps: 30.0, duration: 4.0, background: "#202020".into(),
+            codec: Codec::H264, quality: Quality::Low, hardware: false, audio_bitrate: 128,
+            layers: vec![
+                video(0.0, 0.0, 1.0, 0.0, 1.0),
+                video(2.0, 1.0, 2.0, 15.0, 0.5),
+                Layer { kind: LayerKind::Frame, path: None, png: Some(png_b64), start: 0.5, duration: 3.0, in_point: 0.0, speed: 1.0,
+                    src_width: 0, src_height: 0, opacity: 1.0, x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, flip_h: false,
+                    brightness: 0.0, contrast: 1.0, saturation: 1.0, fade_in: 0.5, fade_out: 0.0 },
+            ],
+            audio: vec![
+                AudioClip { path: p.clone(), start: 0.0, duration: 2.0, in_point: 0.0, speed: 1.0, volume: 1.0, fade_in: 0.0, fade_out: 0.5 },
+                AudioClip { path: p.clone(), start: 2.0, duration: 2.0, in_point: 1.0, speed: 2.0, volume: 0.5, fade_in: 0.2, fade_out: 0.0 },
+            ],
+        };
+        let enc = pick_encoder(&ff, &req, &HardwareSupport::default()).unwrap();
+        let (args, graph) = build(&req, &ff, &enc, &dir).unwrap();
+        if let Err(e) = run_with_progress(&ff, &args, None, |_, _| {}).await {
+            panic!("render failed: {e}\n{graph}");
+        }
+        let probe = ff.probe(&out).await.unwrap();
+        let d: f64 = probe["format"]["duration"].as_str().unwrap().parse().unwrap();
+        assert!((d - 4.0).abs() < 0.15, "duration {d}");
+        let v = probe["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == "video").unwrap();
+        assert_eq!(v["width"], 720);
+        assert_eq!(v["height"], 1280);
+        assert!(probe["streams"].as_array().unwrap().iter().any(|s| s["codec_type"] == "audio"));
+    }
+}

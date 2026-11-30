@@ -1,0 +1,266 @@
+import { useStore } from "../store";
+import type { Clip, Media, Project, Track } from "../types";
+import { clipEnd, fadeAt, projectDuration } from "../lib/timeline";
+import { drawMedia, drawText } from "./draw";
+
+/** Re-seek a playing element only when it drifts further than this from the timeline clock. */
+const DRIFT = 0.18;
+/** Prepare elements for clips that start within this many seconds. */
+const PRELOAD = 1.2;
+
+interface Slot {
+  el: HTMLMediaElement;
+  url: string;
+  gain?: GainNode;
+  seeking: boolean;
+}
+
+/**
+ * Plays the timeline by keeping one media element per clip in sync with a wall
+ * clock and compositing visual clips onto a canvas every animation frame.
+ */
+export class PreviewEngine {
+  private ctx: CanvasRenderingContext2D;
+  private slots = new Map<string, Slot>();
+  private images = new Map<string, HTMLImageElement>();
+  private host: HTMLDivElement;
+  private raf = 0;
+  private dirty = true;
+  private clockStart = 0;
+  private clockWall = 0;
+  private audio: AudioContext | null = null;
+  private unsub: () => void;
+  private lastPublish = 0;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext("2d", { alpha: false })!;
+    // Media elements must live in the document for WebKit to keep decoding frames.
+    this.host = document.createElement("div");
+    this.host.setAttribute("aria-hidden", "true");
+    this.host.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;";
+    document.body.appendChild(this.host);
+
+    this.unsub = useStore.subscribe((s, prev) => {
+      if (s.playing !== prev.playing) {
+        if (s.playing) this.startClock(s.time);
+        else this.pauseAll();
+      }
+      if (s.project !== prev.project || s.media !== prev.media || (!s.playing && s.time !== prev.time)) this.dirty = true;
+    });
+    this.loop = this.loop.bind(this);
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.unsub();
+    for (const s of this.slots.values()) {
+      s.el.pause();
+      s.el.removeAttribute("src");
+      s.el.load();
+    }
+    this.slots.clear();
+    this.host.remove();
+    void this.audio?.close();
+  }
+
+  invalidate() {
+    this.dirty = true;
+  }
+
+  private startClock(t: number) {
+    const total = projectDuration(useStore.getState().project);
+    if (t >= total - 0.01) t = 0;
+    this.clockStart = t;
+    this.clockWall = performance.now();
+    void this.audio?.resume();
+    useStore.setState({ time: t });
+  }
+
+  private now(): number {
+    return this.clockStart + (performance.now() - this.clockWall) / 1000;
+  }
+
+  private pauseAll() {
+    for (const s of this.slots.values()) if (!s.el.paused) s.el.pause();
+    this.dirty = true;
+  }
+
+  private loop() {
+    this.raf = requestAnimationFrame(this.loop);
+    const s = useStore.getState();
+    let t = s.time;
+    if (s.playing) {
+      t = this.now();
+      const total = projectDuration(s.project);
+      if (t >= total) {
+        t = total;
+        useStore.setState({ playing: false, time: total });
+      } else if (performance.now() - this.lastPublish > 30) {
+        // ~30 updates/s is plenty for the playhead and keeps React work low.
+        this.lastPublish = performance.now();
+        useStore.setState({ time: t });
+      }
+      this.dirty = true;
+    }
+    this.sync(s.project, s.media, t, s.playing);
+    if (this.dirty) {
+      this.dirty = false;
+      this.draw(s.project, s.media, t);
+    }
+  }
+
+  private slotFor(clip: Clip, m: Media): Slot | null {
+    if (!m.previewUrl) return null;
+    let slot = this.slots.get(clip.id);
+    if (slot && slot.url !== m.previewUrl) {
+      slot.el.pause();
+      slot.el.remove();
+      slot = undefined;
+    }
+    if (!slot) {
+      const el = document.createElement(m.kind === "audio" ? "audio" : "video") as HTMLMediaElement;
+      el.crossOrigin = "anonymous";
+      el.preload = "auto";
+      if (el instanceof HTMLVideoElement) {
+        el.playsInline = true;
+        el.muted = !m.hasAudio;
+        el.width = 2;
+        el.height = 2;
+      }
+      el.src = m.previewUrl;
+      const s: Slot = { el, url: m.previewUrl, seeking: false };
+      el.addEventListener("seeked", () => {
+        s.seeking = false;
+        this.dirty = true;
+      });
+      el.addEventListener("loadeddata", () => (this.dirty = true));
+      this.host.appendChild(el);
+      this.slots.set(clip.id, s);
+      slot = s;
+    }
+    return slot;
+  }
+
+  /** Volumes above 100% need Web Audio; route an element through a gain node the first time it is boosted. */
+  private setVolume(slot: Slot, v: number) {
+    if (v > 1 && !slot.gain) {
+      try {
+        this.audio ??= new AudioContext();
+        const src = this.audio.createMediaElementSource(slot.el);
+        slot.gain = this.audio.createGain();
+        src.connect(slot.gain).connect(this.audio.destination);
+      } catch {
+        /* falls back to element volume, capped at 100% */
+      }
+    }
+    if (slot.gain) {
+      slot.el.volume = 1;
+      slot.gain.gain.value = v;
+    } else slot.el.volume = Math.min(1, Math.max(0, v));
+  }
+
+  private sync(p: Project, media: Record<string, Media>, t: number, playing: boolean) {
+    const live = new Set<string>();
+    for (const track of p.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind !== "video" && clip.kind !== "audio") continue;
+        const m = clip.mediaId ? media[clip.mediaId] : undefined;
+        if (!m) continue;
+        const active = t >= clip.start && t < clipEnd(clip);
+        const upcoming = !active && clip.start > t && clip.start - t < PRELOAD;
+        if (!active && !upcoming) continue;
+        const slot = this.slotFor(clip, m);
+        if (!slot) continue;
+        live.add(clip.id);
+        this.syncSlot(slot, clip, track, t, active, playing);
+      }
+    }
+    for (const [id, slot] of this.slots) {
+      if (live.has(id)) continue;
+      if (!slot.el.paused) slot.el.pause();
+      // Free decoders for clips far from the playhead.
+      if (this.slots.size > 12) {
+        slot.el.removeAttribute("src");
+        slot.el.load();
+        slot.el.remove();
+        this.slots.delete(id);
+      }
+    }
+  }
+
+  private syncSlot(slot: Slot, clip: Clip, track: Track, t: number, active: boolean, playing: boolean) {
+    const el = slot.el;
+    const target = active ? clip.inPoint + (t - clip.start) * clip.speed : clip.inPoint;
+    const muted = track.muted;
+    if (el.readyState === 0) return;
+
+    if (playing && active) {
+      if (Math.abs(el.playbackRate - clip.speed) > 1e-3) el.playbackRate = Math.min(16, Math.max(0.0625, clip.speed));
+      this.setVolume(slot, muted ? 0 : clip.volume * fadeAt(clip, t));
+      if (el.paused) {
+        el.currentTime = target;
+        void el.play().catch(() => {});
+      } else if (Math.abs(el.currentTime - target) > DRIFT * Math.max(1, clip.speed)) {
+        el.currentTime = target;
+      }
+    } else {
+      if (!el.paused) el.pause();
+      if (!slot.seeking && Math.abs(el.currentTime - target) > 0.5 / 60) {
+        slot.seeking = true;
+        el.currentTime = target;
+      }
+    }
+  }
+
+  private image(m: Media): HTMLImageElement | null {
+    if (!m.previewUrl) return null;
+    let img = this.images.get(m.id);
+    if (!img || img.dataset.url !== m.previewUrl) {
+      img = new Image();
+      img.crossOrigin = "anonymous";
+      img.decoding = "async";
+      img.dataset.url = m.previewUrl;
+      img.onload = () => (this.dirty = true);
+      img.src = m.previewUrl;
+      this.images.set(m.id, img);
+    }
+    return img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  private draw(p: Project, media: Record<string, Media>, t: number) {
+    const ctx = this.ctx;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = p.background;
+    ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingQuality = "high";
+
+    // Bottom-most visual track draws first.
+    for (let i = p.tracks.length - 1; i >= 0; i--) {
+      const track = p.tracks[i];
+      if (track.kind === "audio" || track.hidden) continue;
+      for (const clip of track.clips) {
+        if (t < clip.start || t >= clipEnd(clip)) continue;
+        ctx.globalAlpha = clip.opacity * fadeAt(clip, t);
+        if (ctx.globalAlpha <= 0) continue;
+        if (clip.kind === "text") {
+          drawText(ctx, clip, W, H);
+          continue;
+        }
+        const m = clip.mediaId ? media[clip.mediaId] : undefined;
+        if (!m) continue;
+        if (clip.kind === "image") {
+          const img = this.image(m);
+          if (img) drawMedia(ctx, clip, img, img.naturalWidth, img.naturalHeight, W, H);
+        } else {
+          const el = this.slots.get(clip.id)?.el as HTMLVideoElement | undefined;
+          if (el && el.readyState >= 2 && el.videoWidth) drawMedia(ctx, clip, el, el.videoWidth, el.videoHeight, W, H);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+}

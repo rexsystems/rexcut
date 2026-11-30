@@ -1,0 +1,125 @@
+export type MediaKind = "video" | "audio" | "image";
+export type ProxyState = "none" | "pending" | "ready" | "failed";
+
+export interface Thumbs {
+  url: string;
+  count: number;
+  tileWidth: number;
+  tileHeight: number;
+}
+
+export interface Waveform {
+  peaksPerSecond: number;
+  peaks: number[];
+}
+
+export interface Media {
+  id: string;
+  path: string;
+  name: string;
+  kind: MediaKind;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  size: number;
+  previewUrl?: string | null;
+  proxy: ProxyState;
+  proxyProgress?: number;
+  thumbs?: Thumbs;
+  waveform?: Waveform;
+  error?: string;
+  /** Set when a saved project references a file that could not be opened. */
+  missing?: boolean;
+}
+
+export type MediaPatch = Partial<Media> & { id: string };
+
+export type ClipKind = "video" | "image" | "audio" | "text";
+export type TrackKind = "visual" | "audio" | "text";
+
+export interface TextStyle {
+  content: string;
+  /** Font size in px relative to a 1080 px short side; scales with the output resolution. */
+  size: number;
+  color: string;
+  font: string;
+  bold: boolean;
+  italic: boolean;
+  align: "left" | "center" | "right";
+  stroke: number;
+  strokeColor: string;
+  background: string | null;
+}
+
+export interface Clip {
+  id: string;
+  kind: ClipKind;
+  mediaId?: string;
+  /** Position on the timeline, seconds. */
+  start: number;
+  /** Length on the timeline, seconds (already accounts for speed). */
+  duration: number;
+  /** Offset into the source media, seconds. */
+  inPoint: number;
+  speed: number;
+  volume: number;
+  opacity: number;
+  /** Centre offset from canvas centre as a fraction of canvas width / height. */
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  flipH: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  fadeIn: number;
+  fadeOut: number;
+  text?: TextStyle;
+}
+
+export interface Track {
+  id: string;
+  kind: TrackKind;
+  /** The main track is magnetic: its clips always sit back to back from 0. */
+  main?: boolean;
+  muted: boolean;
+  hidden: boolean;
+  clips: Clip[];
+}
+
+export interface Project {
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  background: string;
+  /** Top to bottom as shown in the timeline; earlier visual tracks draw on top. */
+  tracks: Track[];
+}
+
+export interface SavedProject {
+  format: "rexcut";
+  version: 1;
+  project: Project;
+  media: { id: string; path: string }[];
+}
+
+export interface PlaybackCaps {
+  mp4H264: boolean;
+  mp4Hevc: boolean;
+  mp4Av1: boolean;
+  webmVp8: boolean;
+  webmVp9: boolean;
+  webmAv1: boolean;
+  aac: boolean;
+  mp3: boolean;
+  opus: boolean;
+  vorbis: boolean;
+  flac: boolean;
+  wav: boolean;
+}

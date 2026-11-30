@@ -1,0 +1,99 @@
+# RexCut
+
+A fast, simple video editor for Windows, macOS and Linux. Free and open source under the AGPL-3.0.
+
+RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](https://ffmpeg.org) for decoding and encoding, so it opens practically any video, audio or image format FFmpeg understands.
+
+## Features
+
+- **Projects home**: pick a format (16:9, 9:16, 1:1, 4:5, 21:9) and start. Projects save themselves automatically to `Videos/RexCut`, with a preview frame on each card. Duplicate or delete them from there.
+- **Any format in**: MP4, MOV, MKV, AVI, WebM, MXF, MTS, ProRes, HEVC, AV1, MP3, WAV, FLAC, Opus, PNG, JPEG, HEIC, TIFF and anything else your FFmpeg reads. Files the system webview cannot play get a lightweight 720p preview proxy in the background. Export always reads the original file.
+- **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, duplicate, snapping to edges and the playhead, zoom with Ctrl + wheel, thumbnails and waveforms.
+- **Preview**: real-time compositing on a canvas. Drag a clip in the preview to move it, drag the corner to scale it.
+- **Clip properties**: scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
+- **Text**: presets, six font families, size, color, outline, background box, alignment. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
+- **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
+- **Undo / redo** for every edit, including whole drags.
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| S or Ctrl+B | Split at the playhead |
+| Delete | Delete the selection |
+| Ctrl+D | Duplicate |
+| ← / → | One frame back / forward (Shift: one second) |
+| Home / End | Jump to start / end |
+| Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
+| Ctrl+I | Import media |
+| Ctrl+E | Export |
+| Ctrl+S | Save now (saving is automatic anyway) |
+| Ctrl + mouse wheel, + / - | Zoom the timeline |
+
+## Install FFmpeg
+
+RexCut needs FFmpeg 6 or newer (7+ recommended) at runtime.
+
+- **Windows**: `winget install ffmpeg`
+- **macOS**: `brew install ffmpeg`
+- **Linux**: your package manager, for example `sudo dnf install ffmpeg` or `sudo apt install ffmpeg`
+
+RexCut looks for `ffmpeg` and `ffprobe` in this order: the folder in the `REXCUT_FFMPEG_DIR` environment variable, next to the RexCut executable, then your `PATH`.
+
+## Build from source
+
+Requirements: Rust (stable), Node.js 20+, pnpm, and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, Xcode command line tools on macOS, `webkit2gtk-4.1` on Linux).
+
+```sh
+pnpm install
+pnpm tauri dev      # run in development
+pnpm tauri build    # installers in src-tauri/target/release/bundle
+```
+
+Run the backend tests (they render real files when FFmpeg is installed):
+
+```sh
+cd src-tauri && cargo test
+```
+
+Render an export request without the UI, useful for automation and bug reports:
+
+```sh
+rexcut render request.json
+```
+
+## How it works
+
+```
+src/                 React + TypeScript UI
+  engine/preview.ts  plays the timeline: one media element per clip, synced to a clock, composited on a canvas
+  engine/draw.ts     drawing shared by preview and export (transforms, filters, text)
+  engine/export.ts   flattens the timeline into an export request
+  components/        Home, timeline, preview, inspector, export dialog
+src-tauri/src/
+  media.rs           probing, preview proxies, thumbnail strips, waveforms
+  export.rs          builds a single FFmpeg filter graph for the whole timeline
+  projects.rs        projects folder, recent list, poster frames
+  server.rs          loopback HTTP server (with Range support) that streams media to the webview
+  ffmpeg.rs          finding and running FFmpeg
+```
+
+## Platform notes
+
+- Windows, macOS and Linux are supported.
+- iOS and Android are not supported yet. Mobile systems do not allow starting FFmpeg as a separate program, so a mobile version needs FFmpeg linked in as a library first.
+
+## Roadmap
+
+- Transitions between clips (cross-dissolve, wipes)
+- Keyframe animation for position, scale and opacity
+- Bundling FFmpeg inside the installers
+- Auto captions
+- Translations
+
+## License
+
+RexCut is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+FFmpeg is a separate program, licensed under the LGPL or GPL depending on how it was built.
