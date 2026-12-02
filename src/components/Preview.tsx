@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { selectedClip, useStore } from "../store";
 import { PreviewEngine } from "../engine/preview";
 import { clipBox } from "../engine/draw";
-import { clipEnd, isVisual, projectDuration } from "../lib/timeline";
+import { ASPECT_PRESETS, clipEnd, isVisual, projectDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { IconFrameBack, IconFrameForward, IconFullscreen, IconPause, IconPlay } from "./Icons";
 
@@ -69,54 +69,70 @@ function EmptyHint() {
   );
 }
 
-/** Drag to move the selected clip, drag the corner to scale it. */
+type DragMode = "move" | "scale" | "rotate";
+
+/** Drag to move the selected clip, a corner to scale it, the top knob to rotate it. Double-click text to edit the words. */
 function SelectionOverlay({ w, h }: { w: number; h: number }) {
   const clip = useStore(selectedClip);
   const time = useStore((s) => s.time);
   const media = useStore((s) => (clip?.mediaId ? s.media[clip.mediaId] : undefined));
   const hidden = useStore((s) => (clip ? s.project.tracks.find((t) => t.clips.some((c) => c.id === clip.id))?.hidden : true));
+  const [guides, setGuides] = useState({ v: false, h: false, angle: null as number | null });
   const { update, begin, end } = useStore.getState();
 
   if (!clip || !isVisual(clip) || hidden || w < 2 || time < clip.start || time >= clipEnd(clip)) return null;
   const box = clipBox(clip, w, h, media?.width ?? 0, media?.height ?? 0);
+  const knob = box.cy - box.h / 2 > 34 ? "top" : box.cy + box.h / 2 < h - 34 ? "bottom" : "inside";
 
-  const drag = (mode: "move" | "scale") => (e: React.PointerEvent) => {
+  const drag = (mode: DragMode) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    const rect = handle.closest(".preview-frame")!.getBoundingClientRect();
+    const cx = rect.left + box.cx;
+    const cy = rect.top + box.cy;
     const sx = e.clientX;
     const sy = e.clientY;
-    const start = { x: clip.x, y: clip.y, scale: clip.scale };
-    const startDist = Math.hypot(box.w / 2, box.h / 2);
+    const start = { x: clip.x, y: clip.y, scale: clip.scale, rotation: clip.rotation };
+    const startDist = Math.max(1, Math.hypot(sx - cx, sy - cy));
+    const startAngle = Math.atan2(sy - cy, sx - cx);
     begin();
     const move = (ev: PointerEvent) => {
-      const dx = ev.clientX - sx;
-      const dy = ev.clientY - sy;
+      const g = { v: false, h: false, angle: null as number | null };
       update((p) => {
         for (const t of p.tracks)
-          for (const c of t.clips)
-            if (c.id === clip.id) {
-              if (mode === "move") {
-                let nx = start.x + dx / w;
-                let ny = start.y + dy / h;
-                // Snap to the canvas centre lines.
-                if (Math.abs(nx) * w < 6) nx = 0;
-                if (Math.abs(ny) * h < 6) ny = 0;
-                c.x = nx;
-                c.y = ny;
-              } else {
-                const rect = (e.target as HTMLElement).closest(".preview-frame")!.getBoundingClientRect();
-                const cx = rect.left + box.cx;
-                const cy = rect.top + box.cy;
-                const dist = Math.hypot(ev.clientX - cx, ev.clientY - cy);
-                c.scale = Math.max(0.05, Math.min(10, (start.scale * dist) / Math.max(1, startDist)));
-              }
+          for (const c of t.clips) {
+            if (c.id !== clip.id) continue;
+            if (mode === "move") {
+              let nx = start.x + (ev.clientX - sx) / w;
+              let ny = start.y + (ev.clientY - sy) / h;
+              // Snap to the canvas centre lines unless Alt is held.
+              if (!ev.altKey && Math.abs(nx) * w < 6) (nx = 0), (g.v = true);
+              if (!ev.altKey && Math.abs(ny) * h < 6) (ny = 0), (g.h = true);
+              c.x = nx;
+              c.y = ny;
+            } else if (mode === "scale") {
+              const dist = Math.hypot(ev.clientX - cx, ev.clientY - cy);
+              c.scale = Math.max(0.05, Math.min(10, (start.scale * dist) / startDist));
+            } else {
+              let a = start.rotation + ((Math.atan2(ev.clientY - cy, ev.clientX - cx) - startAngle) * 180) / Math.PI;
+              a = ((((a + 180) % 360) + 360) % 360) - 180;
+              // Hold Shift for free rotation; otherwise stick to right angles when close.
+              const right = Math.round(a / 90) * 90;
+              if (!ev.shiftKey && Math.abs(a - right) < 4) a = right === 180 ? -180 : right;
+              c.rotation = Math.round(a * 10) / 10;
+              g.angle = c.rotation;
             }
+          }
       });
+      setGuides(g);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      setGuides({ v: false, h: false, angle: null });
       end();
     };
     window.addEventListener("pointermove", move);
@@ -124,14 +140,27 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
   };
 
   return (
-    <div
-      className="sel-box"
-      style={{ left: box.cx - box.w / 2, top: box.cy - box.h / 2, width: box.w, height: box.h, transform: `rotate(${box.rotation}deg)` }}
-      onPointerDown={drag("move")}
-      aria-hidden="true"
-    >
-      <span className="sel-handle" onPointerDown={drag("scale")} />
-    </div>
+    <>
+      {guides.v && <span className="guide v" aria-hidden="true" />}
+      {guides.h && <span className="guide h" aria-hidden="true" />}
+      <div
+        className="sel-box"
+        style={{ left: box.cx - box.w / 2, top: box.cy - box.h / 2, width: box.w, height: box.h, transform: `rotate(${box.rotation}deg)` }}
+        onPointerDown={drag("move")}
+        onDoubleClick={() => clip.kind === "text" && window.dispatchEvent(new CustomEvent("rexcut:edit-text"))}
+        aria-hidden="true"
+      >
+        {(["nw", "ne", "sw", "se"] as const).map((c) => (
+          <span key={c} className={`sel-handle ${c}`} onPointerDown={drag("scale")} />
+        ))}
+        <span className={`sel-rotate ${knob}`} onPointerDown={drag("rotate")} title="Drag to rotate. Hold Shift for free angles." />
+        {guides.angle !== null && (
+          <span className="sel-angle" style={{ transform: `translateX(-50%) rotate(${-box.rotation}deg)` }}>
+            {guides.angle}°
+          </span>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -161,9 +190,41 @@ function Transport({ stageRef }: { stageRef: React.RefObject<HTMLDivElement | nu
         </button>
       </div>
       <span className="timecode total">{formatTime(total, fps)}</span>
+      <RatioSelect />
       <button className="icon-btn fullscreen" onClick={() => void stageRef.current?.requestFullscreen?.()} aria-label="Full screen preview" title="Full screen preview">
         <IconFullscreen />
       </button>
+    </div>
+  );
+}
+
+function RatioSelect() {
+  const w = useStore((s) => s.project.width);
+  const h = useStore((s) => s.project.height);
+  const update = useStore((s) => s.update);
+  const cur = ASPECT_PRESETS.find((a) => Math.abs(a.w / a.h - w / h) < 0.01);
+  return (
+    <div className="ratio-select">
+      <label htmlFor="ratio-select">Ratio</label>
+      <select
+        id="ratio-select"
+        value={cur?.label ?? "custom"}
+        onChange={(e) => {
+          const a = ASPECT_PRESETS.find((x) => x.label === e.target.value);
+          if (a)
+            update((p) => {
+              p.width = a.w;
+              p.height = a.h;
+            });
+        }}
+      >
+        {!cur && <option value="custom">{w}×{h}</option>}
+        {ASPECT_PRESETS.map((a) => (
+          <option key={a.label} value={a.label} title={a.hint}>
+            {a.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

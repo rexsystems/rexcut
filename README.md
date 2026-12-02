@@ -8,9 +8,10 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 
 - **Projects home**: pick a format (16:9, 9:16, 1:1, 4:5, 21:9) and start. Projects save themselves automatically to `Videos/RexCut`, with a preview frame on each card. Duplicate or delete them from there.
 - **Any format in**: MP4, MOV, MKV, AVI, WebM, MXF, MTS, ProRes, HEVC, AV1, MP3, WAV, FLAC, Opus, PNG, JPEG, HEIC, TIFF and anything else your FFmpeg reads. Files the system webview cannot play get a lightweight 720p preview proxy in the background. Export always reads the original file.
-- **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, duplicate, snapping to edges and the playhead, zoom with Ctrl + wheel, thumbnails and waveforms.
-- **Preview**: real-time compositing on a canvas. Drag a clip in the preview to move it, drag the corner to scale it.
-- **Clip properties**: scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
+- **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, trim start or end to the playhead, copy and paste, duplicate, detach audio from a video, a right-click menu on every clip, snapping to edges and the playhead, zoom with Ctrl + wheel, thumbnails and waveforms.
+- **Preview**: real-time compositing on a canvas. Drag a clip to move it (it snaps to the centre lines), drag any corner to scale it, drag the knob to rotate it. Double-click text to edit the words. Switch the canvas ratio right under the picture.
+- **Library**: Media, Audio, Text and Filters side by side. Filters preview on the selected clip's own frame and use only brightness, contrast and saturation, so the export matches the preview.
+- **Clip properties**, grouped in tabs: Fit or Fill the frame, scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed presets and custom speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
 - **Text**: presets, six font families, size, color, outline, background box, alignment. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
 - **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
 - **Undo / redo** for every edit, including whole drags.
@@ -21,8 +22,11 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 | --- | --- |
 | Space | Play / pause |
 | S or Ctrl+B | Split at the playhead |
+| Q / W | Trim the clip start / end to the playhead |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste at the playhead |
 | Delete | Delete the selection |
 | Ctrl+D | Duplicate |
+| Right-click, Shift+F10 | Clip menu |
 | ← / → | One frame back / forward (Shift: one second) |
 | Home / End | Jump to start / end |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |

@@ -166,6 +166,59 @@ export const IconCheck = () => (
 );
 
 /** The app icon in miniature: clips cut by the notched playhead. */
+/** Bracket + bar: the part before the playhead goes away. */
+export const IconTrimStart = () => (
+  <Svg>
+    <path d="M10 2v12M3 4h4v8H3" />
+    <path d="M13 6.5 11.5 8l1.5 1.5" />
+  </Svg>
+);
+export const IconTrimEnd = () => (
+  <Svg>
+    <path d="M6 2v12M13 4H9v8h4" />
+    <path d="M3 6.5 4.5 8 3 9.5" />
+  </Svg>
+);
+export const IconCopy = () => (
+  <Svg>
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+    <path d="M10.5 3.5V3a.5.5 0 0 0-.5-.5H3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h.5" />
+  </Svg>
+);
+export const IconPaste = () => (
+  <Svg>
+    <path d="M5.5 3H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1.5" />
+    <rect x="5.5" y="1.8" width="5" height="2.6" rx="0.8" />
+  </Svg>
+);
+/** Film strip above, wave below, pulled apart. */
+export const IconDetach = () => (
+  <Svg>
+    <rect x="2" y="2" width="12" height="5" rx="1" />
+    <path d="M2 12h1.5l1-2 1.5 4 1.5-5 1.5 4 1-1H14" />
+  </Svg>
+);
+/** Three overlapping lenses: colour filters stacked on the picture. */
+export const IconFilter = () => (
+  <Svg>
+    <circle cx="6" cy="6.2" r="3.6" />
+    <circle cx="10" cy="6.2" r="3.6" />
+    <circle cx="8" cy="9.8" r="3.6" />
+  </Svg>
+);
+export const IconRotate = () => (
+  <Svg>
+    <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.8h-2.8" />
+  </Svg>
+);
+export const IconSettings = () => (
+  <Svg>
+    <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
+    <circle cx="10" cy="4.5" r="1.5" />
+    <circle cx="6" cy="11.5" r="1.5" />
+  </Svg>
+);
+
 export const BrandMark = () => (
   <svg width="22" height="22" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
     <rect x="32" y="32" width="960" height="960" rx="216" fill="#202024" />

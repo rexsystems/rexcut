@@ -12,6 +12,7 @@ import { Timeline } from "./components/Timeline";
 import { ExportDialog } from "./components/ExportDialog";
 import { IconClose } from "./components/Icons";
 import { Home } from "./components/Home";
+import { ContextMenu } from "./components/ContextMenu";
 
 export function App() {
   const view = useStore((s) => s.view);
@@ -56,6 +57,7 @@ function Editor() {
       <Splitter onResize={setTimelineH} />
       <Timeline />
       <ExportDialog />
+      <ContextMenu />
     </div>
   );
 }
@@ -125,7 +127,34 @@ function Toasts() {
   );
 }
 
+const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type=range]):not([type=checkbox]):not([type=color]), textarea, [contenteditable]");
+
+/** Behave like a desktop app: no browser right-click menu, no select-all highlighting the whole window. */
+function useAppFeel() {
+  useEffect(() => {
+    const ctx = (e: MouseEvent) => {
+      if (!isField(e.target)) e.preventDefault();
+    };
+    const selectAll = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && !isField(e.target)) e.preventDefault();
+    };
+    const dragStart = (e: DragEvent) => {
+      // Only our own media cards are draggable; stop images and links from being dragged out.
+      if (!(e.target instanceof HTMLElement && e.target.closest("[draggable=true]"))) e.preventDefault();
+    };
+    window.addEventListener("contextmenu", ctx);
+    window.addEventListener("keydown", selectAll);
+    window.addEventListener("dragstart", dragStart);
+    return () => {
+      window.removeEventListener("contextmenu", ctx);
+      window.removeEventListener("keydown", selectAll);
+      window.removeEventListener("dragstart", dragStart);
+    };
+  }, []);
+}
+
 function useDesktopIntegration(setDropping: (v: boolean) => void) {
+  useAppFeel();
   useEffect(() => {
     if (!isDesktop()) return;
     const s = useStore.getState();
@@ -186,7 +215,7 @@ function useShortcuts() {
         if (!s.exportOpen) s.set({ exportOpen: true });
         return;
       }
-      if (typing || s.exportOpen) return;
+      if (typing || s.exportOpen || s.menu) return;
 
       if (mod && key === "z") {
         e.preventDefault();
@@ -195,6 +224,16 @@ function useShortcuts() {
       } else if (mod && key === "y") {
         e.preventDefault();
         s.redo();
+      } else if (mod && key === "c") {
+        e.preventDefault();
+        s.copySelected();
+      } else if (mod && key === "x") {
+        e.preventDefault();
+        s.copySelected();
+        s.deleteSelected();
+      } else if (mod && key === "v") {
+        e.preventDefault();
+        s.paste();
       } else if (mod && key === "d") {
         e.preventDefault();
         s.duplicateSelected();
@@ -211,6 +250,10 @@ function useShortcuts() {
         s.setPlaying(!s.playing);
       } else if (key === "s") {
         s.splitAtPlayhead();
+      } else if (key === "q") {
+        s.trimToPlayhead("start");
+      } else if (key === "w") {
+        s.trimToPlayhead("end");
       } else if (key === "delete" || key === "backspace") {
         e.preventDefault();
         s.deleteSelected();

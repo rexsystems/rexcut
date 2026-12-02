@@ -1,22 +1,52 @@
+import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "../store";
-import type { Clip, Project, TextStyle } from "../types";
+import type { Clip, Media, Project, TextStyle } from "../types";
 import { ASPECT_PRESETS, findClip, maxDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { FONT_LABELS } from "../engine/draw";
+import { activeFilter } from "../lib/filters";
 import { ColorField, Slider, Toggle } from "./Controls";
+import { IconDetach, IconRotate } from "./Icons";
+
+type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade";
+
+const TAB_LABEL: Record<TabId, string> = { text: "Text", basic: "Basic", color: "Color", audio: "Audio", speed: "Speed", fade: "Fade" };
+
+function tabsFor(c: Clip, hasAudio: boolean): TabId[] {
+  if (c.kind === "text") return ["text", "basic", "fade"];
+  if (c.kind === "image") return ["basic", "color", "fade"];
+  if (c.kind === "audio") return ["audio", "speed", "fade"];
+  return hasAudio ? ["basic", "color", "audio", "speed", "fade"] : ["basic", "color", "speed", "fade"];
+}
 
 export function Inspector() {
   const selection = useStore((s) => s.selection);
   const clip = useStore((s) => (s.selection.length === 1 ? (findClip(s.project, s.selection[0])?.clip ?? null) : null));
+  // Remembered across clips, so stepping through clips keeps you on the same kind of control.
+  const [tab, setTab] = useState<TabId>("basic");
+
+  // Double-clicking text in the preview jumps straight to its words.
+  useEffect(() => {
+    const edit = () => {
+      setTab("text");
+      requestAnimationFrame(() => {
+        const el = document.getElementById("text-content") as HTMLTextAreaElement | null;
+        el?.focus();
+        el?.select();
+      });
+    };
+    window.addEventListener("rexcut:edit-text", edit);
+    return () => window.removeEventListener("rexcut:edit-text", edit);
+  }, []);
 
   return (
     <aside className="panel inspector" aria-label="Properties">
       {clip ? (
-        <ClipInspector key={clip.id} clip={clip} />
+        <ClipInspector key={clip.id} clip={clip} tab={tab} setTab={setTab} />
       ) : selection.length > 1 ? (
         <div className="panel-body">
           <h2 className="panel-title">{selection.length} clips selected</h2>
-          <p className="muted">Delete, duplicate or split them together. Select one clip to edit its properties.</p>
+          <p className="muted">Split, copy, duplicate or delete them together from the timeline toolbar or with a right-click. Pick a filter for all of them in Filters on the left.</p>
         </div>
       ) : (
         <ProjectInspector />
@@ -34,122 +64,262 @@ function useClipUpdate(id: string) {
     });
 }
 
-const KIND_LABEL: Record<Clip["kind"], string> = { video: "Video", image: "Image", audio: "Audio", text: "Text" };
+const KIND_LABEL: Record<Clip["kind"], string> = { video: "Video", image: "Photo", audio: "Audio", text: "Text" };
 
-function ClipInspector({ clip }: { clip: Clip }) {
-  const set = useClipUpdate(clip.id);
+function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: (t: TabId) => void }) {
   const media = useStore((s) => (clip.mediaId ? s.media[clip.mediaId] : undefined));
   const fps = useStore((s) => s.project.fps);
-  const visual = clip.kind !== "audio";
-  const hasAudio = clip.kind === "audio" || (clip.kind === "video" && media?.hasAudio);
-  const timed = clip.kind === "video" || clip.kind === "audio";
-  const setText = (patch: Partial<TextStyle>) => set((c) => void (c.text = { ...c.text!, ...patch }));
+  const hasAudio = clip.kind === "audio" || (clip.kind === "video" && !!media?.hasAudio);
+  const tabs = tabsFor(clip, hasAudio);
+  const active = tabs.includes(tab) ? tab : tabs[0];
+  const name = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing file");
 
   return (
-    <div className="panel-body">
-      <h2 className="panel-title">
-        <span className={`kind-dot ${clip.kind}`} aria-hidden="true" />
-        {KIND_LABEL[clip.kind]}
-        <span className="muted title-meta">
+    <>
+      <div className="insp-head">
+        <span className={`kind-chip ${clip.kind}`}>{KIND_LABEL[clip.kind]}</span>
+        <span className="insp-name" title={media?.path ?? name}>
+          {name}
+        </span>
+        <span className="insp-time">
           {formatTime(clip.start, fps)} · {clip.duration.toFixed(2)} s
         </span>
-      </h2>
-      {media && <p className="muted small ellipsis" title={media.path}>{media.name}</p>}
+      </div>
+      <div className="insp-tabs" role="tablist" aria-label="Clip properties">
+        {tabs.map((t) => (
+          <button
+            key={t}
+            role="tab"
+            id={`insp-tab-${t}`}
+            aria-controls="insp-panel"
+            aria-selected={active === t}
+            tabIndex={active === t ? 0 : -1}
+            className="insp-tab"
+            onClick={() => setTab(t)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+              e.preventDefault();
+              const i = tabs.indexOf(active);
+              const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+              setTab(next);
+              document.getElementById(`insp-tab-${next}`)?.focus();
+            }}
+          >
+            {TAB_LABEL[t]}
+          </button>
+        ))}
+      </div>
+      <div className="panel-body" role="tabpanel" id="insp-panel" aria-labelledby={`insp-tab-${active}`}>
+        {active === "text" && <TextTab clip={clip} />}
+        {active === "basic" && <BasicTab clip={clip} media={media} />}
+        {active === "color" && <ColorTab clip={clip} />}
+        {active === "audio" && <AudioTab clip={clip} />}
+        {active === "speed" && <SpeedTab clip={clip} media={media} />}
+        {active === "fade" && <FadeTab clip={clip} />}
+      </div>
+    </>
+  );
+}
 
-      {clip.kind === "text" && clip.text && (
-        <fieldset>
-          <legend>Text</legend>
-          <label className="sr-only" htmlFor="text-content">
-            Text content
-          </label>
-          <textarea id="text-content" rows={3} value={clip.text.content} onFocus={useStore.getState().begin} onBlur={useStore.getState().end} onChange={(e) => setText({ content: e.target.value })} />
-          <div className="field row">
-            <label htmlFor="text-font">Font</label>
-            <select id="text-font" value={clip.text.font} onChange={(e) => setText({ font: e.target.value })}>
-              {Object.entries(FONT_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </div>
-          <Slider label="Size" value={clip.text.size} min={12} max={400} step={1} unit="px" onChange={(v) => setText({ size: v })} />
-          <div className="seg" role="group" aria-label="Text style">
-            <button aria-pressed={clip.text.bold} onClick={() => setText({ bold: !clip.text!.bold })} className="seg-btn bold">
-              B
-            </button>
-            <button aria-pressed={clip.text.italic} onClick={() => setText({ italic: !clip.text!.italic })} className="seg-btn italic">
-              I
-            </button>
-            {(["left", "center", "right"] as const).map((a) => (
-              <button key={a} aria-pressed={clip.text!.align === a} onClick={() => setText({ align: a })} className="seg-btn">
-                {a[0].toUpperCase() + a.slice(1)}
-              </button>
+function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+  return (
+    <section className="insp-section">
+      <div className="insp-section-head">
+        <h3>{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function TextTab({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const t = clip.text!;
+  const setText = (patch: Partial<TextStyle>) => set((c) => void (c.text = { ...c.text!, ...patch }));
+  const { begin, end } = useStore.getState();
+  return (
+    <>
+      <Section title="Words">
+        <label className="sr-only" htmlFor="text-content">
+          Text content
+        </label>
+        <textarea id="text-content" rows={3} value={t.content} onFocus={begin} onBlur={end} onChange={(e) => setText({ content: e.target.value })} />
+      </Section>
+      <Section title="Style">
+        <div className="field row">
+          <label htmlFor="text-font">Font</label>
+          <select id="text-font" value={t.font} onChange={(e) => setText({ font: e.target.value })}>
+            {Object.entries(FONT_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
             ))}
+          </select>
+        </div>
+        <Slider label="Size" value={t.size} min={12} max={400} step={1} unit="px" onChange={(v) => setText({ size: v })} />
+        <div className="seg" role="group" aria-label="Text style">
+          <button aria-pressed={t.bold} onClick={() => setText({ bold: !t.bold })} className="seg-btn bold" aria-label="Bold">
+            B
+          </button>
+          <button aria-pressed={t.italic} onClick={() => setText({ italic: !t.italic })} className="seg-btn italic" aria-label="Italic">
+            I
+          </button>
+          {(["left", "center", "right"] as const).map((a) => (
+            <button key={a} aria-pressed={t.align === a} onClick={() => setText({ align: a })} className="seg-btn">
+              {a[0].toUpperCase() + a.slice(1)}
+            </button>
+          ))}
+        </div>
+      </Section>
+      <Section title="Colors">
+        <div className="color-row">
+          <ColorField label="Fill" value={t.color} onChange={(v) => setText({ color: v })} />
+          <ColorField label="Outline" value={t.strokeColor} onChange={(v) => setText({ strokeColor: v, stroke: t.stroke || 4 })} />
+          <ColorField label="Box" value={t.background ?? "#000000"} onChange={(v) => setText({ background: v })} />
+        </div>
+        <Slider label="Outline width" value={t.stroke} min={0} max={20} step={0.5} unit="px" reset={0} onChange={(v) => setText({ stroke: v })} />
+        <Toggle label="Background box" checked={!!t.background} onChange={(v) => setText({ background: v ? "rgba(0,0,0,0.6)" : null })} />
+      </Section>
+    </>
+  );
+}
+
+function BasicTab({ clip, media }: { clip: Clip; media?: Media }) {
+  const set = useClipUpdate(clip.id);
+  const pw = useStore((s) => s.project.width);
+  const ph = useStore((s) => s.project.height);
+  // Scale at which the source covers the whole canvas instead of fitting inside it.
+  const fill = media && media.width && media.height ? Math.max(pw / media.width, ph / media.height) / Math.min(pw / media.width, ph / media.height) : 1;
+  const isMedia = clip.kind === "video" || clip.kind === "image";
+
+  return (
+    <>
+      <Section title="Position and size">
+        {isMedia && (
+          <div className="seg" role="group" aria-label="Frame fit">
+            <button className="seg-btn" aria-pressed={Math.abs(clip.scale - 1) < 1e-3 && clip.x === 0 && clip.y === 0} onClick={() => set((c) => Object.assign(c, { scale: 1, x: 0, y: 0 }))} title="Show the whole picture, with bars if the shapes differ">
+              Fit
+            </button>
+            <button className="seg-btn" aria-pressed={Math.abs(clip.scale - fill) < 1e-3 && fill !== 1} disabled={fill === 1} onClick={() => set((c) => Object.assign(c, { scale: fill, x: 0, y: 0 }))} title="Cover the whole frame, cropping the edges">
+              Fill
+            </button>
           </div>
-          <div className="color-row">
-            <ColorField label="Color" value={clip.text.color} onChange={(v) => setText({ color: v })} />
-            <ColorField label="Outline" value={clip.text.strokeColor} onChange={(v) => setText({ strokeColor: v, stroke: clip.text!.stroke || 4 })} />
-            <ColorField label="Box" value={clip.text.background ?? "#000000"} onChange={(v) => setText({ background: v })} />
-          </div>
-          <Slider label="Outline width" value={clip.text.stroke} min={0} max={20} step={0.5} unit="px" onChange={(v) => setText({ stroke: v })} />
-          <Toggle label="Background box" checked={!!clip.text.background} onChange={(v) => setText({ background: v ? "rgba(0,0,0,0.6)" : null })} />
-        </fieldset>
-      )}
+        )}
+        <Slider label="Scale" value={clip.scale} min={0.05} max={5} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.scale = v))} />
+        <Slider label="Position X" value={clip.x} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.x = v))} />
+        <Slider label="Position Y" value={clip.y} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.y = v))} />
+      </Section>
+      <Section
+        title="Rotation"
+        action={
+          <button className="btn small" onClick={() => set((c) => void (c.rotation = ((((c.rotation + 90 + 180) % 360) + 360) % 360) - 180))} title="Rotate 90° clockwise">
+            <IconRotate /> 90°
+          </button>
+        }
+      >
+        <Slider label="Angle" value={clip.rotation} min={-180} max={180} step={1} unit="°" reset={0} onChange={(v) => set((c) => void (c.rotation = v))} />
+        <Toggle label="Mirror" checked={clip.flipH} onChange={(v) => set((c) => void (c.flipH = v))} />
+      </Section>
+      <Section title="Blend">
+        <Slider label="Opacity" value={clip.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.opacity = v))} />
+      </Section>
+    </>
+  );
+}
 
-      {visual && (
-        <fieldset>
-          <legend>Transform</legend>
-          <Slider label="Scale" value={clip.scale} min={0.05} max={5} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.scale = v))} />
-          <Slider label="Position X" value={clip.x} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.x = v))} />
-          <Slider label="Position Y" value={clip.y} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.y = v))} />
-          <Slider label="Rotation" value={clip.rotation} min={-180} max={180} step={1} unit="°" reset={0} onChange={(v) => set((c) => void (c.rotation = v))} />
-          <Slider label="Opacity" value={clip.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.opacity = v))} />
-          <Toggle label="Mirror" checked={clip.flipH} onChange={(v) => set((c) => void (c.flipH = v))} />
-        </fieldset>
-      )}
+function ColorTab({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const f = activeFilter(clip);
+  const touched = Math.abs(clip.brightness) > 1e-3 || Math.abs(clip.contrast - 1) > 1e-3 || Math.abs(clip.saturation - 1) > 1e-3;
+  return (
+    <Section
+      title={f && f.id !== "none" ? `Adjust · ${f.name} filter` : "Adjust"}
+      action={
+        <button className="btn small" disabled={!touched} onClick={() => set((c) => Object.assign(c, { brightness: 0, contrast: 1, saturation: 1 }))}>
+          Reset all
+        </button>
+      }
+    >
+      <Slider label="Brightness" value={clip.brightness} min={-0.5} max={0.5} step={0.01} display={100} reset={0} onChange={(v) => set((c) => void (c.brightness = v))} />
+      <Slider label="Contrast" value={clip.contrast} min={0.2} max={2} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.contrast = v))} />
+      <Slider label="Saturation" value={clip.saturation} min={0} max={3} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.saturation = v))} />
+      <p className="muted small">Ready-made looks are in Filters, on the left.</p>
+    </Section>
+  );
+}
 
-      {(clip.kind === "video" || clip.kind === "image") && (
-        <fieldset>
-          <legend>Adjust</legend>
-          <Slider label="Brightness" value={clip.brightness} min={-0.5} max={0.5} step={0.01} display={100} reset={0} onChange={(v) => set((c) => void (c.brightness = v))} />
-          <Slider label="Contrast" value={clip.contrast} min={0.2} max={2} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.contrast = v))} />
-          <Slider label="Saturation" value={clip.saturation} min={0} max={3} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.saturation = v))} />
-        </fieldset>
+function AudioTab({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const detach = useStore((s) => s.detachAudio);
+  return (
+    <>
+      <Section title="Volume">
+        <Slider label="Volume" value={clip.volume} min={0} max={4} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.volume = v))} />
+        <Toggle label="Mute this clip" checked={clip.volume === 0} onChange={(v) => set((c) => void (c.volume = v ? 0 : 1))} />
+      </Section>
+      {clip.kind === "video" && (
+        <Section title="Separate the sound">
+          <p className="muted small">Puts the sound on its own audio track so you can trim, move or fade it apart from the picture.</p>
+          <button className="btn" onClick={() => detach(clip.id)} disabled={clip.volume === 0}>
+            <IconDetach /> Detach audio
+          </button>
+          {clip.volume === 0 && <p className="muted small">This clip is muted. Turn the volume up to detach its sound.</p>}
+        </Section>
       )}
+    </>
+  );
+}
 
-      {(timed || hasAudio) && (
-        <fieldset>
-          <legend>{hasAudio ? "Audio & speed" : "Speed"}</legend>
-          {hasAudio && <Slider label="Volume" value={clip.volume} min={0} max={4} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.volume = v))} />}
-          {timed && (
-            <Slider
-              label="Speed"
-              value={clip.speed}
-              min={0.1}
-              max={10}
-              step={0.05}
-              unit="×"
-              reset={1}
-              onChange={(v) =>
-                set((c) => {
-                  // Keep the same source range; the clip gets shorter or longer on the timeline.
-                  const src = c.duration * c.speed;
-                  c.speed = v;
-                  c.duration = Math.min(src / v, maxDuration(c, media));
-                })
-              }
-            />
-          )}
-        </fieldset>
-      )}
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 3, 5];
 
-      <fieldset>
-        <legend>Fade</legend>
-        <Slider label="Fade in" value={clip.fadeIn} min={0} max={Math.min(5, clip.duration)} step={0.05} unit="s" reset={0} onChange={(v) => set((c) => void (c.fadeIn = v))} />
-        <Slider label="Fade out" value={clip.fadeOut} min={0} max={Math.min(5, clip.duration)} step={0.05} unit="s" reset={0} onChange={(v) => set((c) => void (c.fadeOut = v))} />
-      </fieldset>
-    </div>
+function SpeedTab({ clip, media }: { clip: Clip; media?: Media }) {
+  const set = useClipUpdate(clip.id);
+  const setSpeed = (v: number) =>
+    set((c) => {
+      // Keep the same source range; the clip gets shorter or longer on the timeline.
+      const src = c.duration * c.speed;
+      c.speed = v;
+      c.duration = Math.min(src / v, maxDuration(c, media));
+    });
+  return (
+    <Section title="Speed">
+      <div className="chips" role="group" aria-label="Speed presets">
+        {SPEEDS.map((v) => (
+          <button key={v} className="chip" aria-pressed={Math.abs(clip.speed - v) < 1e-3} onClick={() => setSpeed(v)}>
+            {v}×
+          </button>
+        ))}
+      </div>
+      <Slider label="Custom" value={clip.speed} min={0.1} max={10} step={0.05} unit="×" reset={1} onChange={setSpeed} />
+      <p className="muted small">
+        New length: {clip.duration.toFixed(2)} s. Sound keeps its pitch.
+      </p>
+    </Section>
+  );
+}
+
+const FADES = [0, 0.3, 0.5, 1];
+
+function FadeTab({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const max = Math.min(5, clip.duration);
+  const both = clip.fadeIn === clip.fadeOut ? clip.fadeIn : -1;
+  return (
+    <Section title="Fade in and out">
+      <div className="chips" role="group" aria-label="Fade both ends">
+        {FADES.map((v) => (
+          <button key={v} className="chip" aria-pressed={both === Math.min(v, max)} onClick={() => set((c) => Object.assign(c, { fadeIn: Math.min(v, max), fadeOut: Math.min(v, max) }))}>
+            {v === 0 ? "None" : `${v} s`}
+          </button>
+        ))}
+      </div>
+      <Slider label="Fade in" value={clip.fadeIn} min={0} max={max} step={0.05} unit="s" reset={0} onChange={(v) => set((c) => void (c.fadeIn = v))} />
+      <Slider label="Fade out" value={clip.fadeOut} min={0} max={max} step={0.05} unit="s" reset={0} onChange={(v) => set((c) => void (c.fadeOut = v))} />
+      <p className="muted small">
+        {clip.kind === "audio" ? "Volume rises and falls." : clip.kind === "video" ? "The picture fades from and to whatever is underneath, and the sound fades with it." : "Fades from and to whatever is underneath."}
+      </p>
+    </Section>
   );
 }
 
@@ -161,10 +331,9 @@ function ProjectInspector() {
   return (
     <div className="panel-body">
       <h2 className="panel-title">Project</h2>
-      <p className="muted small">Select a clip on the timeline to edit it.</p>
+      <p className="muted small">Click a clip on the timeline to edit it.</p>
 
-      <fieldset>
-        <legend>Canvas</legend>
+      <Section title="Canvas shape">
         <ul className="ratio-grid">
           {ASPECT_PRESETS.map((a) => {
             const active = Math.abs(a.w / a.h - ratio) < 0.01;
@@ -192,10 +361,9 @@ function ProjectInspector() {
         <p className="muted small">
           {p.width} × {p.height}
         </p>
-      </fieldset>
+      </Section>
 
-      <fieldset>
-        <legend>Playback</legend>
+      <Section title="Playback">
         <div className="field row">
           <label htmlFor="proj-fps">Frame rate</label>
           <select id="proj-fps" value={p.fps} onChange={(e) => update((pr) => void (pr.fps = +e.target.value))}>
@@ -207,27 +375,32 @@ function ProjectInspector() {
           </select>
         </div>
         <ColorField label="Background" value={p.background} onChange={(v) => update((pr) => void (pr.background = v))} />
-      </fieldset>
+      </Section>
 
-      <fieldset>
-        <legend>Shortcuts</legend>
+      <Section title="Keyboard">
         <dl className="shortcuts">
           <dt>Space</dt>
           <dd>Play / pause</dd>
-          <dt>S or Ctrl+B</dt>
+          <dt>S</dt>
           <dd>Split at playhead</dd>
-          <dt>Delete</dt>
-          <dd>Delete selected</dd>
+          <dt>Q / W</dt>
+          <dd>Cut before / after playhead</dd>
+          <dt>Ctrl+C / Ctrl+V</dt>
+          <dd>Copy / paste at playhead</dd>
           <dt>Ctrl+D</dt>
           <dd>Duplicate</dd>
+          <dt>Delete</dt>
+          <dd>Delete selected</dd>
           <dt>← →</dt>
-          <dd>Step one frame (Shift: 1 s)</dd>
-          <dt>Ctrl+Z / Ctrl+Shift+Z</dt>
-          <dd>Undo / redo</dd>
+          <dd>One frame (Shift: 1 s)</dd>
+          <dt>Ctrl+Z</dt>
+          <dd>Undo (Shift: redo)</dd>
           <dt>Ctrl + wheel</dt>
           <dd>Zoom the timeline</dd>
+          <dt>Right-click</dt>
+          <dd>Clip menu</dd>
         </dl>
-      </fieldset>
+      </Section>
     </div>
   );
 }

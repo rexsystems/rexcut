@@ -3,7 +3,7 @@ import { useStore } from "../store";
 import type { Clip, Media, Project, Track } from "../types";
 import { MIN_CLIP, clipEnd, collides, findClip, maxDuration, newTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
 import { clamp } from "../lib/time";
-import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
+import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconTrimEnd, IconTrimStart, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
 
 const HEAD_W = 132;
 const RULER_H = 28;
@@ -109,16 +109,23 @@ export function Timeline() {
 function TimelineToolbar({ snap, setSnap, fit }: { snap: boolean; setSnap: (v: boolean) => void; fit: () => void }) {
   const selection = useStore((s) => s.selection.length);
   const zoom = useStore((s) => s.zoom);
-  const { splitAtPlayhead, deleteSelected, duplicateSelected, setZoom } = useStore.getState();
+  const { splitAtPlayhead, trimToPlayhead, deleteSelected, duplicateSelected, setZoom } = useStore.getState();
   return (
     <div className="timeline-toolbar" role="toolbar" aria-label="Timeline tools">
       <button className="tool-btn" onClick={splitAtPlayhead} title="Split the clip under the playhead (S)">
         <IconSplit /> Split
       </button>
+      <button className="tool-btn" onClick={() => trimToPlayhead("start")} title="Remove the part of the clip before the playhead (Q)">
+        <IconTrimStart /> Trim start
+      </button>
+      <button className="tool-btn" onClick={() => trimToPlayhead("end")} title="Remove the part of the clip after the playhead (W)">
+        <IconTrimEnd /> Trim end
+      </button>
+      <span className="divider" aria-hidden="true" />
       <button className="tool-btn" onClick={duplicateSelected} disabled={!selection} title="Duplicate the selected clips (Ctrl+D)">
         <IconDuplicate /> Duplicate
       </button>
-      <button className="tool-btn" onClick={deleteSelected} disabled={!selection} title="Delete the selected clips (Del)">
+      <button className="tool-btn danger" onClick={deleteSelected} disabled={!selection} title="Delete the selected clips (Del)">
         <IconTrash /> Delete
       </button>
       <span className="divider" aria-hidden="true" />
@@ -283,6 +290,13 @@ const TrackRow = memo(function TrackRow({ track, project, zoom, vp, snap }: { tr
         data-track-kind={track.kind}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget) useStore.getState().select([]);
+        }}
+        onContextMenu={(e) => {
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          const s = useStore.getState();
+          s.select([]);
+          s.set({ menu: { x: e.clientX, y: e.clientY } });
         }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("application/x-rexcut-media")) {
@@ -460,15 +474,30 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
       className={`clip ${clip.kind}${selected ? " selected" : ""}${missing ? " missing" : ""}`}
       style={{ left: x, width: w, height: height - 6 }}
       onPointerDown={onPointerDown("move")}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const s = useStore.getState();
+        if (!s.selection.includes(clip.id)) s.select([clip.id]);
+        s.set({ menu: { x: e.clientX, y: e.clientY } });
+      }}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
+      aria-haspopup="menu"
       aria-label={`${clip.kind} clip ${label}`}
       onKeyDown={(e) => {
+        const s = useStore.getState();
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           e.stopPropagation();
-          useStore.getState().select([clip.id]);
+          s.select([clip.id]);
+        } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!s.selection.includes(clip.id)) s.select([clip.id]);
+          const r = e.currentTarget.getBoundingClientRect();
+          s.set({ menu: { x: r.left + 8, y: r.bottom + 4 } });
         }
       }}
     >

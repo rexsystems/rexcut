@@ -3,6 +3,7 @@ import type { FfmpegStatus } from "./api";
 import type { Clip, Media, MediaPatch, Project, TextStyle, Track, TrackKind } from "./types";
 import {
   DEFAULT_TEXT,
+  MIN_CLIP,
   TEXT_DEFAULT,
   baseClip,
   clipFromMedia,
@@ -17,6 +18,16 @@ import {
   trackKindFor,
 } from "./lib/timeline";
 import { clamp, uid } from "./lib/time";
+
+export interface ClipboardItem {
+  clip: Clip;
+  main: boolean;
+}
+
+export interface MenuState {
+  x: number;
+  y: number;
+}
 
 export interface Toast {
   id: string;
@@ -47,6 +58,9 @@ interface State {
   exportOpen: boolean;
   view: "home" | "editor";
   saveState: "saved" | "saving" | "error";
+  clipboard: ClipboardItem[];
+  /** Right-click menu for the selected clips, in viewport pixels. */
+  menu: MenuState | null;
 }
 
 interface Actions {
@@ -64,6 +78,11 @@ interface Actions {
   addMediaToTimeline: (mediaId: string, at?: { trackId?: string; start?: number; newTrack?: boolean }) => void;
   addText: (style?: Partial<TextStyle>) => void;
   splitAtPlayhead: () => void;
+  /** Cuts away the part of the clip before ("start") or after ("end") the playhead. */
+  trimToPlayhead: (side: "start" | "end") => void;
+  copySelected: () => void;
+  paste: () => void;
+  detachAudio: (id: string) => void;
   deleteSelected: () => void;
   duplicateSelected: () => void;
   select: (ids: string[], additive?: boolean) => void;
@@ -149,6 +168,8 @@ export const useStore = create<Store>((set, get) => ({
   exportOpen: false,
   view: "home",
   saveState: "saved",
+  clipboard: [],
+  menu: null,
 
   update(recipe, opts) {
     const s = get();
@@ -307,6 +328,120 @@ export const useStore = create<Store>((set, get) => ({
       }
     });
     set({ selection: newSel });
+  },
+
+  trimToPlayhead(side) {
+    const s = get();
+    const t = s.time;
+    const under = (c: Clip) => c.start + MIN_CLIP / 2 < t && t < c.start + c.duration - MIN_CLIP / 2;
+    let targets = s.selection.filter((id) => {
+      const f = findClip(s.project, id);
+      return f && under(f.clip);
+    });
+    if (targets.length === 0) {
+      const c = s.project.tracks.find((tr) => tr.main)?.clips.find(under);
+      if (c) targets = [c.id];
+    }
+    if (targets.length === 0) {
+      get().toast("info", "Move the playhead over a clip first.");
+      return;
+    }
+    get().update((p) => {
+      for (const id of targets) {
+        const f = findClip(p, id);
+        if (!f) continue;
+        const c = f.clip;
+        const offset = t - c.start;
+        if (side === "end") {
+          c.duration = offset;
+          c.fadeOut = Math.min(c.fadeOut, offset);
+        } else {
+          c.start = t;
+          c.duration -= offset;
+          c.inPoint += offset * c.speed;
+          c.fadeIn = Math.min(c.fadeIn, c.duration);
+        }
+      }
+    });
+    // On the main track the cut closes up, so the playhead follows the new start of the clip.
+    if (side === "start") {
+      const f = findClip(get().project, targets[0]);
+      if (f?.track.main) get().setTime(f.clip.start);
+    }
+    set({ selection: targets });
+  },
+
+  copySelected() {
+    const s = get();
+    const items: ClipboardItem[] = [];
+    for (const id of s.selection) {
+      const f = findClip(s.project, id);
+      if (f) items.push({ clip: clone(f.clip), main: !!f.track.main });
+    }
+    if (items.length === 0) return;
+    set({ clipboard: items });
+    get().toast("info", items.length === 1 ? "Clip copied" : `${items.length} clips copied`);
+  },
+
+  paste() {
+    const s = get();
+    if (s.clipboard.length === 0) return;
+    const base = Math.min(...s.clipboard.map((i) => i.clip.start));
+    const ids: string[] = [];
+    get().update((p) => {
+      for (const item of [...s.clipboard].sort((a, b) => a.clip.start - b.clip.start)) {
+        const c: Clip = { ...clone(item.clip), id: uid("c"), start: s.time + item.clip.start - base };
+        if (item.main) {
+          const track = p.tracks.find((t) => t.main)!;
+          const idx = track.clips.findIndex((x) => c.start < x.start + x.duration / 2);
+          c.start = idx < 0 ? Number.MAX_SAFE_INTEGER : track.clips[idx].start - 1e-6;
+          track.clips.push(c);
+          packTrack(track);
+        } else {
+          const kind = trackKindFor(c.kind);
+          let track = p.tracks.find((t) => t.kind === kind && !t.main && !collides(t, c.start, c.duration));
+          if (!track) {
+            track = newTrack(kind);
+            insertTrack(p, track);
+          }
+          track.clips.push(c);
+        }
+        ids.push(c.id);
+      }
+    });
+    set({ selection: ids });
+  },
+
+  detachAudio(id) {
+    const s = get();
+    const f = findClip(s.project, id);
+    const m = f?.clip.mediaId ? s.media[f.clip.mediaId] : undefined;
+    if (!f || f.clip.kind !== "video" || !m?.hasAudio) {
+      get().toast("info", "Only video clips with sound can have their audio detached.");
+      return;
+    }
+    let audioId = "";
+    get().update((p) => {
+      const v = findClip(p, id)!.clip;
+      const a: Clip = {
+        ...baseClip("audio", v.start, v.duration),
+        mediaId: v.mediaId,
+        inPoint: v.inPoint,
+        speed: v.speed,
+        volume: v.volume || 1,
+        fadeIn: v.fadeIn,
+        fadeOut: v.fadeOut,
+      };
+      v.volume = 0;
+      let track = p.tracks.find((t) => t.kind === "audio" && !collides(t, a.start, a.duration));
+      if (!track) {
+        track = newTrack("audio");
+        insertTrack(p, track);
+      }
+      track.clips.push(a);
+      audioId = a.id;
+    });
+    set({ selection: [audioId] });
   },
 
   deleteSelected() {

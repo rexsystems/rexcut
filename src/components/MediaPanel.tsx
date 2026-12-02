@@ -1,12 +1,21 @@
-import { useState } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "../store";
 import { pickAndImport } from "../lib/actions";
 import { formatBytes, formatDuration } from "../lib/time";
+import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
+import { findClip } from "../lib/timeline";
 import type { Media, TextStyle } from "../types";
 import { FONT_STACKS } from "../engine/draw";
-import { IconFilm, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTrash } from "./Icons";
+import { IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTrash } from "./Icons";
 
-type Tab = "media" | "text";
+type Category = "media" | "audio" | "text" | "filters";
+
+const CATEGORIES: { id: Category; label: string; icon: ReactNode }[] = [
+  { id: "media", label: "Media", icon: <IconFilm /> },
+  { id: "audio", label: "Audio", icon: <IconMusic /> },
+  { id: "text", label: "Text", icon: <IconText /> },
+  { id: "filters", label: "Filters", icon: <IconFilter /> },
+];
 
 const TEXT_PRESETS: { name: string; style: Partial<TextStyle> }[] = [
   { name: "Title", style: { content: "Title", size: 140, bold: true } },
@@ -15,110 +24,180 @@ const TEXT_PRESETS: { name: string; style: Partial<TextStyle> }[] = [
   { name: "Outline", style: { content: "OUTLINE", size: 120, bold: true, color: "#ffd23f", stroke: 6, strokeColor: "#000000", font: "impact" } },
   { name: "Highlight", style: { content: "Highlight", size: 88, bold: true, color: "#111111", background: "#ffd23f" } },
   { name: "Typewriter", style: { content: "typewriter", size: 72, bold: false, font: "mono" } },
+  { name: "Serif quote", style: { content: "A quiet line", size: 84, bold: false, italic: true, font: "serif" } },
+  { name: "Ember label", style: { content: "NEW EPISODE", size: 60, bold: true, color: "#1c0b04", background: "#ff6b3d", font: "condensed" } },
 ];
 
 export function MediaPanel() {
-  const [tab, setTab] = useState<Tab>("media");
+  const [cat, setCat] = useState<Category>("media");
   return (
-    <section className="panel media-panel" aria-label="Library">
-      <div className="tabs" role="tablist" aria-label="Library sections">
-        <button role="tab" aria-selected={tab === "media"} className="tab" onClick={() => setTab("media")}>
-          <IconFilm /> Media
-        </button>
-        <button role="tab" aria-selected={tab === "text"} className="tab" onClick={() => setTab("text")}>
-          <IconText /> Text
-        </button>
+    <section className="panel library" aria-label="Library">
+      <div className="rail" role="tablist" aria-label="Library sections" aria-orientation="vertical">
+        {CATEGORIES.map((c) => (
+          <button
+            key={c.id}
+            role="tab"
+            id={`lib-tab-${c.id}`}
+            aria-controls={`lib-panel-${c.id}`}
+            aria-selected={cat === c.id}
+            tabIndex={cat === c.id ? 0 : -1}
+            className="rail-btn"
+            onClick={() => setCat(c.id)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+              e.preventDefault();
+              const i = CATEGORIES.findIndex((x) => x.id === cat);
+              const next = CATEGORIES[(i + (e.key === "ArrowDown" ? 1 : CATEGORIES.length - 1)) % CATEGORIES.length];
+              setCat(next.id);
+              document.getElementById(`lib-tab-${next.id}`)?.focus();
+            }}
+          >
+            {c.icon}
+            <span>{c.label}</span>
+          </button>
+        ))}
       </div>
-      {tab === "media" ? <MediaBin /> : <TextPresets />}
+      <div className="library-body" role="tabpanel" id={`lib-panel-${cat}`} aria-labelledby={`lib-tab-${cat}`}>
+        {cat === "media" && <MediaBin />}
+        {cat === "audio" && <AudioBin />}
+        {cat === "text" && <TextPresets />}
+        {cat === "filters" && <Filters />}
+      </div>
     </section>
   );
 }
 
-function MediaBin() {
-  const order = useStore((s) => s.mediaOrder);
-  const media = useStore((s) => s.media);
-  const importing = useStore((s) => s.importing);
-  const ffmpegOk = useStore((s) => s.ffmpeg?.found !== false);
-
+function PanelHead({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="panel-body" role="tabpanel">
+    <div className="lib-head">
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
+
+function ImportButton({ label }: { label: string }) {
+  const ffmpegOk = useStore((s) => s.ffmpeg?.found !== false);
+  const importing = useStore((s) => s.importing);
+  return (
+    <>
       <button className="import-btn" onClick={pickAndImport} disabled={!ffmpegOk}>
         <IconImport />
         <span>
-          <strong>Import</strong>
-          <small>or drop files anywhere</small>
+          <strong>{label}</strong>
+          <small>or drop files anywhere in the window</small>
         </span>
       </button>
-
       {importing > 0 && (
         <p className="status-line" role="status">
           <span className="spinner" aria-hidden="true" /> Reading {importing} file{importing > 1 ? "s" : ""}…
         </p>
       )}
+    </>
+  );
+}
 
-      {order.length === 0 && importing === 0 ? (
-        <div className="empty">
-          <p>No media yet.</p>
-          <p className="muted">Video, audio and images in any format FFmpeg reads: MP4, MOV, MKV, AVI, WebM, MP3, WAV, FLAC, PNG, HEIC and more.</p>
+type MediaFilter = "all" | "video" | "image";
+
+function MediaBin() {
+  const order = useStore((s) => s.mediaOrder);
+  const media = useStore((s) => s.media);
+  const importing = useStore((s) => s.importing);
+  const [kind, setKind] = useState<MediaFilter>("all");
+  const visual = order.map((id) => media[id]).filter((m): m is Media => !!m && m.kind !== "audio");
+  const shown = kind === "all" ? visual : visual.filter((m) => m.kind === kind);
+  const counts = { all: visual.length, video: visual.filter((m) => m.kind === "video").length, image: visual.filter((m) => m.kind === "image").length };
+
+  return (
+    <div className="lib-scroll">
+      <PanelHead title="Media" />
+      <ImportButton label="Import media" />
+      {visual.length > 0 && (
+        <div className="chips" role="group" aria-label="Show">
+          {(["all", "video", "image"] as const).map((k) => (
+            <button key={k} className="chip" aria-pressed={kind === k} onClick={() => setKind(k)}>
+              {k === "all" ? "All" : k === "video" ? "Videos" : "Photos"} <span className="chip-count">{counts[k]}</span>
+            </button>
+          ))}
         </div>
+      )}
+      {visual.length === 0 && importing === 0 ? (
+        <div className="empty">
+          <p>No videos or photos yet.</p>
+          <p className="muted">MP4, MOV, MKV, AVI, WebM, PNG, JPG, HEIC and anything else FFmpeg reads.</p>
+        </div>
+      ) : shown.length === 0 ? (
+        <p className="muted empty">Nothing of this type in the library.</p>
       ) : (
         <ul className="media-grid">
-          {order.map((id) => media[id] && <MediaCard key={id} m={media[id]} />)}
+          {shown.map((m) => (
+            <MediaCard key={m.id} m={m} />
+          ))}
         </ul>
       )}
     </div>
   );
 }
 
-function MediaCard({ m }: { m: Media }) {
+/** Background for a small poster of a media file: the photo itself or the middle tile of the thumbnail strip. */
+export function posterStyle(m: Media | undefined): CSSProperties {
+  const st: CSSProperties = {};
+  if (!m) return st;
+  if (m.kind === "image" && m.previewUrl) {
+    st.backgroundImage = `url("${m.previewUrl}")`;
+    st.backgroundSize = "cover";
+  } else if (m.thumbs) {
+    const mid = Math.floor(m.thumbs.count / 2);
+    st.backgroundImage = `url("${m.thumbs.url}")`;
+    st.backgroundSize = `${m.thumbs.count * 100}% 100%`;
+    st.backgroundPosition = `${m.thumbs.count > 1 ? (mid / (m.thumbs.count - 1)) * 100 : 0}% 0`;
+  }
+  return st;
+}
+
+function useMediaCard(m: Media) {
   const add = useStore((s) => s.addMediaToTimeline);
   const remove = useStore((s) => s.removeMedia);
   const used = useStore((s) => s.project.tracks.some((t) => t.clips.some((c) => c.mediaId === m.id)));
   const ready = !m.missing && !!m.previewUrl;
+  const dragProps = {
+    draggable: ready,
+    onDragStart: (e: React.DragEvent) => {
+      e.dataTransfer.setData("application/x-rexcut-media", m.id);
+      e.dataTransfer.effectAllowed = "copy";
+    },
+  };
+  return { add, remove, used, ready, dragProps };
+}
 
-  const thumbStyle: React.CSSProperties = {};
-  if (m.kind === "image" && m.previewUrl) {
-    thumbStyle.backgroundImage = `url("${m.previewUrl}")`;
-    thumbStyle.backgroundSize = "cover";
-  } else if (m.thumbs) {
-    // Middle tile of the thumbnail strip, scaled to cover the card.
-    const mid = Math.floor(m.thumbs.count / 2);
-    thumbStyle.backgroundImage = `url("${m.thumbs.url}")`;
-    thumbStyle.backgroundSize = `${m.thumbs.count * 100}% 100%`;
-    thumbStyle.backgroundPosition = `${m.thumbs.count > 1 ? (mid / (m.thumbs.count - 1)) * 100 : 0}% 0`;
-  }
+function MediaStatus({ m }: { m: Media }) {
+  if (m.missing) return <span className="media-badge error">File missing</span>;
+  if (m.proxy === "failed") return <span className="media-badge error">Preview failed</span>;
+  if (m.proxy === "pending")
+    return (
+      <span className="media-badge" role="status">
+        Preparing preview {m.proxyProgress ? `${Math.round(m.proxyProgress * 100)}%` : ""}
+      </span>
+    );
+  return null;
+}
 
-  const kindIcon = m.kind === "audio" ? <IconMusic /> : m.kind === "image" ? <IconImage /> : <IconFilm />;
-  const info = [m.kind === "image" ? `${m.width}×${m.height}` : formatDuration(m.duration), m.size ? formatBytes(m.size) : ""].filter(Boolean).join(" · ");
+function MediaCard({ m }: { m: Media }) {
+  const { add, remove, used, ready, dragProps } = useMediaCard(m);
+  const info = [m.width ? `${m.width}×${m.height}` : "", m.size ? formatBytes(m.size) : ""].filter(Boolean).join(" · ");
 
   return (
     <li className={`media-card${m.missing ? " missing" : ""}`}>
-      <div
-        className="media-thumb"
-        style={thumbStyle}
-        draggable={ready}
-        onDragStart={(e) => {
-          e.dataTransfer.setData("application/x-rexcut-media", m.id);
-          e.dataTransfer.effectAllowed = "copy";
-        }}
-        onDoubleClick={() => ready && add(m.id)}
-        title={ready ? "Drag to the timeline, or double-click to append" : m.path}
-      >
-        {!m.thumbs && m.kind !== "image" && <span className="media-kind">{kindIcon}</span>}
+      <div className="media-thumb" style={posterStyle(m)} {...dragProps} onDoubleClick={() => ready && add(m.id)} title={ready ? "Drag to the timeline, or double-click to add at the end" : m.path}>
+        {!m.thumbs && !(m.kind === "image" && m.previewUrl) && <span className="media-kind">{m.kind === "image" ? <IconImage /> : <IconFilm />}</span>}
         {m.kind !== "image" && <span className="media-duration">{formatDuration(m.duration)}</span>}
-        {m.proxy === "pending" && (
-          <span className="media-badge" role="status">
-            Preparing preview {m.proxyProgress ? `${Math.round(m.proxyProgress * 100)}%` : ""}
-          </span>
-        )}
-        {m.proxy === "failed" && <span className="media-badge error">Preview failed</span>}
-        {m.missing && <span className="media-badge error">File missing</span>}
-        {used && <span className="media-used" title="Used on the timeline" />}
+        <MediaStatus m={m} />
+        {used && <span className="media-used">On timeline</span>}
         <div className="media-actions">
           <button className="icon-btn small solid" onClick={() => add(m.id)} disabled={!ready} aria-label={`Add ${m.name} to timeline`} title="Add to timeline">
             <IconPlus />
           </button>
-          <button className="icon-btn small solid" onClick={() => remove(m.id)} aria-label={`Remove ${m.name} from library`} title="Remove from library">
+          <button className="icon-btn small solid danger" onClick={() => remove(m.id)} aria-label={`Remove ${m.name} from library`} title="Remove from library">
             <IconTrash />
           </button>
         </div>
@@ -133,11 +212,61 @@ function MediaCard({ m }: { m: Media }) {
   );
 }
 
+function AudioBin() {
+  const order = useStore((s) => s.mediaOrder);
+  const media = useStore((s) => s.media);
+  const importing = useStore((s) => s.importing);
+  const list = order.map((id) => media[id]).filter((m): m is Media => !!m && m.kind === "audio");
+  return (
+    <div className="lib-scroll">
+      <PanelHead title="Audio" />
+      <ImportButton label="Import music or sound" />
+      {list.length === 0 && importing === 0 ? (
+        <div className="empty">
+          <p>No audio yet.</p>
+          <p className="muted">MP3, WAV, FLAC, AAC, OGG, M4A. To use the sound of a video separately, right-click its clip and choose Detach audio.</p>
+        </div>
+      ) : (
+        <ul className="audio-list">
+          {list.map((m) => (
+            <AudioRow key={m.id} m={m} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function AudioRow({ m }: { m: Media }) {
+  const { add, remove, used, ready, dragProps } = useMediaCard(m);
+  return (
+    <li className={`audio-row${m.missing ? " missing" : ""}`} {...dragProps} onDoubleClick={() => ready && add(m.id)} title={ready ? "Drag to the timeline, or double-click to add at the playhead" : m.path}>
+      <span className="audio-icon" aria-hidden="true">
+        <IconMusic />
+      </span>
+      <span className="audio-text">
+        <span className="media-name">{m.name}</span>
+        <span className="muted small">
+          {m.missing ? "File missing" : formatDuration(m.duration)}
+          {used && " · on timeline"}
+        </span>
+      </span>
+      <button className="icon-btn small" onClick={() => add(m.id)} disabled={!ready} aria-label={`Add ${m.name} to timeline`} title="Add at the playhead">
+        <IconPlus />
+      </button>
+      <button className="icon-btn small danger" onClick={() => remove(m.id)} aria-label={`Remove ${m.name} from library`} title="Remove from library">
+        <IconTrash />
+      </button>
+    </li>
+  );
+}
+
 function TextPresets() {
   const addText = useStore((s) => s.addText);
   return (
-    <div className="panel-body" role="tabpanel">
-      <p className="muted small">Added at the playhead. Edit the words and style in the panel on the right.</p>
+    <div className="lib-scroll">
+      <PanelHead title="Text" />
+      <p className="muted small lib-hint">Click a style to add it at the playhead. Change the words on the right.</p>
       <ul className="text-presets">
         {TEXT_PRESETS.map((p) => (
           <li key={p.name}>
@@ -147,11 +276,12 @@ function TextPresets() {
                   style={{
                     fontFamily: FONT_STACKS[p.style.font ?? "system-ui"],
                     fontWeight: p.style.bold ? 700 : 500,
+                    fontStyle: p.style.italic ? "italic" : undefined,
                     color: p.style.color ?? "#fff",
                     background: p.style.background ?? "transparent",
                     padding: p.style.background ? "1px 6px" : undefined,
                     borderRadius: 3,
-                    WebkitTextStroke: p.style.stroke ? `1px ${p.style.strokeColor === "#000000" ? "#000" : p.style.strokeColor}` : undefined,
+                    WebkitTextStroke: p.style.stroke ? `1px ${p.style.strokeColor}` : undefined,
                     paintOrder: "stroke fill",
                   }}
                 >
@@ -159,6 +289,53 @@ function TextPresets() {
                 </span>
               </span>
               <span className="text-preset-name">{p.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Filters() {
+  const selection = useStore((s) => s.selection);
+  const project = useStore((s) => s.project);
+  const targets = selection.map((id) => findClip(project, id)?.clip).filter((c) => c && (c.kind === "video" || c.kind === "image"));
+  const first = targets[0];
+  const media = useStore((s) => (first?.mediaId ? s.media[first.mediaId] : undefined));
+  const update = useStore((s) => s.update);
+  const current = first ? activeFilter(first) : undefined;
+  const ids = new Set(targets.map((c) => c!.id));
+  const sample = posterStyle(media);
+  const hasPoster = !!sample.backgroundImage;
+
+  return (
+    <div className="lib-scroll">
+      <PanelHead title="Filters" />
+      <p className="muted small lib-hint">
+        {targets.length === 0 ? "Select a video or photo clip on the timeline, then pick a filter." : targets.length === 1 ? "Applies to the selected clip. Fine-tune it under Color on the right." : `Applies to the ${targets.length} selected clips.`}
+      </p>
+      <ul className="filter-grid">
+        {FILTERS.map((f) => (
+          <li key={f.id}>
+            <button
+              className="filter-card"
+              aria-pressed={current?.id === f.id}
+              disabled={targets.length === 0}
+              onClick={() =>
+                update((p) => {
+                  for (const t of p.tracks)
+                    for (const c of t.clips)
+                      if (ids.has(c.id)) {
+                        c.brightness = f.brightness;
+                        c.contrast = f.contrast;
+                        c.saturation = f.saturation;
+                      }
+                })
+              }
+            >
+              <span className={`filter-thumb${hasPoster ? "" : " sample"}`} style={{ ...sample, filter: cssFilter(f) }} aria-hidden="true" />
+              <span className="filter-name">{f.name}</span>
             </button>
           </li>
         ))}
