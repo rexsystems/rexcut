@@ -70,6 +70,45 @@ export async function quickStart(paths: string[]) {
   }
 }
 
+/** Points every clip that used a missing file at a file the user picks instead. */
+export async function relinkMedia(oldId: string) {
+  if (!isDesktop()) return;
+  const old = store().media[oldId];
+  const picked = await open({
+    multiple: false,
+    title: old ? `Find ${old.name}` : "Find the file",
+    filters: [
+      { name: "Media", extensions: MEDIA_EXTENSIONS },
+      { name: "All files", extensions: ["*"] },
+    ],
+  });
+  if (!picked || Array.isArray(picked)) return;
+  try {
+    const res = await api.importMedia([picked]);
+    const m = res.media[0];
+    if (!m) {
+      store().toast("error", `Could not read that file${res.errors[0] ? `: ${res.errors[0]}` : ""}`);
+      return;
+    }
+    store().addMedia([m]);
+    if (m.id !== oldId) {
+      store().update((p) => {
+        for (const t of p.tracks) for (const c of t.clips) if (c.mediaId === oldId) c.mediaId = m.id;
+      });
+      const media = { ...store().media };
+      delete media[oldId];
+      // Keep the library order: the new file takes the old one's place.
+      const order = store()
+        .mediaOrder.map((id) => (id === oldId ? m.id : id))
+        .filter((id, i, a) => a.indexOf(id) === i);
+      store().set({ media, mediaOrder: order });
+    }
+    store().toast("info", `Relinked to ${m.name}`);
+  } catch (e) {
+    store().toast("error", `Could not relink: ${String(e)}`);
+  }
+}
+
 export async function pickAndImport() {
   if (!isDesktop()) return store().toast("error", "Importing needs the RexCut desktop app.");
   const picked = await open({
@@ -165,7 +204,7 @@ async function loadMedia(paths: { id: string; path: string }[]) {
       media[m.id] = { id: m.id, path: m.path, name: m.path.split(/[\\/]/).pop() ?? m.path, kind: "video", duration: 0, width: 0, height: 0, fps: 30, hasAudio: false, size: 0, proxy: "none", missing: true };
     }
     store().set({ media, mediaOrder: [...store().mediaOrder, ...missing.map((m) => m.id)] });
-    store().toast("error", `${missing.length} file(s) could not be found: ${missing.map((m) => m.path.split(/[\\/]/).pop()).join(", ")}`);
+    store().toast("error", `${missing.length} file(s) could not be found: ${missing.map((m) => m.path.split(/[\\/]/).pop()).join(", ")}. Use Find file… in the library to point to them.`);
   }
 }
 

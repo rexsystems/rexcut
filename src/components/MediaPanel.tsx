@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "../store";
-import { pickAndImport } from "../lib/actions";
+import { pickAndImport, relinkMedia } from "../lib/actions";
 import { formatBytes, formatDuration } from "../lib/time";
 import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
 import { findClip } from "../lib/timeline";
@@ -193,6 +193,11 @@ function MediaCard({ m }: { m: Media }) {
         {m.kind !== "image" && <span className="media-duration">{formatDuration(m.duration)}</span>}
         <MediaStatus m={m} />
         {used && <span className="media-used">On timeline</span>}
+        {m.missing && (
+          <button className="btn small relink" onClick={() => void relinkMedia(m.id)} title={`Was at ${m.path}`}>
+            Find file…
+          </button>
+        )}
         <div className="media-actions">
           <button className="icon-btn small solid" onClick={() => add(m.id)} disabled={!ready} aria-label={`Add ${m.name} to timeline`} title="Add to timeline">
             <IconPlus />
@@ -251,6 +256,11 @@ function AudioRow({ m }: { m: Media }) {
           {used && " · on timeline"}
         </span>
       </span>
+      {m.missing && (
+        <button className="btn small" onClick={() => void relinkMedia(m.id)} title={`Was at ${m.path}`}>
+          Find file…
+        </button>
+      )}
       <button className="icon-btn small" onClick={() => add(m.id)} disabled={!ready} aria-label={`Add ${m.name} to timeline`} title="Add at the playhead">
         <IconPlus />
       </button>

@@ -2646,3 +2646,10 @@ kbd {
   inset: 0;
   touch-action: none;
 }
+.media-thumb .relink {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+}

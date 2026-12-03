@@ -6,15 +6,19 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 
 ## Features
 
+- **Made to pick up in a minute**: a welcome card on first launch, a short guided tour of the editor the first time you open a project (both skippable, the tour can be replayed from the **?** button), and a shortcuts sheet on <kbd>?</kbd>.
+- **Instant start**: drop videos, photos or music on the home screen and RexCut makes a project shaped like your first video, with everything lined up on the timeline.
 - **Projects home**: pick a format (16:9, 9:16, 1:1, 4:5, 21:9) and start. Projects save themselves automatically to `Videos/RexCut`, with a preview frame on each card. Duplicate or delete them from there.
 - **Any format in**: MP4, MOV, MKV, AVI, WebM, MXF, MTS, ProRes, HEVC, AV1, MP3, WAV, FLAC, Opus, PNG, JPEG, HEIC, TIFF and anything else your FFmpeg reads. Files the system webview cannot play get a lightweight 720p preview proxy in the background. Export always reads the original file.
-- **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, trim start or end to the playhead, copy and paste, duplicate, detach audio from a video, a right-click menu on every clip, snapping to edges and the playhead, zoom with Ctrl + wheel, thumbnails and waveforms.
-- **Preview**: real-time compositing on a canvas. Drag a clip to move it (it snaps to the centre lines), drag any corner to scale it, drag the knob to rotate it. Double-click text to edit the words. Switch the canvas ratio right under the picture.
+- **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, trim start or end to the playhead, copy and paste, duplicate, detach audio from a video, a right-click menu on every clip, snapping to edges and the playhead (with a guide line), click empty space to move the playhead, jump between cuts with ↑ / ↓, zoom with Ctrl + wheel, thumbnails and waveforms.
+- **Preview**: real-time compositing on a canvas. Click anything in the picture to select it, drag to move it (it snaps to the centre lines), drag any corner to scale it, drag the knob to rotate it. Double-click text to edit the words. Switch the canvas ratio right under the picture.
 - **Library**: Media, Audio, Text and Filters side by side. Filters preview on the selected clip's own frame and use only brightness, contrast and saturation, so the export matches the preview.
 - **Clip properties**, grouped in tabs: Fit or Fill the frame, scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed presets and custom speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
 - **Text**: presets, six font families, size, color, outline, background box, alignment. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
 - **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
 - **Undo / redo** for every edit, including whole drags.
+- **Missing files**: if a file was moved, its card in the library offers **Find file…** to point the project at its new place.
+- **Export**: when it is done, **Show in folder** takes you straight to the file.
 
 ### Keyboard
 
@@ -28,16 +32,18 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 | Ctrl+D | Duplicate |
 | Right-click, Shift+F10 | Clip menu |
 | ← / → | One frame back / forward (Shift: one second) |
+| ↑ / ↓ | Previous / next cut |
 | Home / End | Jump to start / end |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Ctrl+I | Import media |
 | Ctrl+E | Export |
 | Ctrl+S | Save now (saving is automatic anyway) |
 | Ctrl + mouse wheel, + / - | Zoom the timeline |
+| ? | All shortcuts, and replay the tour |
 
 ## Install FFmpeg
 
-RexCut needs FFmpeg 6 or newer (7+ recommended) at runtime.
+RexCut needs FFmpeg at runtime: 6 or newer is recommended (7+ best), and 4.4 (Ubuntu 22.04) works.
 
 - **Windows**: `winget install ffmpeg`
 - **macOS**: `brew install ffmpeg`
@@ -54,6 +60,8 @@ pnpm install
 pnpm tauri dev      # run in development
 pnpm tauri build    # installers in src-tauri/target/release/bundle
 ```
+
+`pnpm dev` alone opens the interface in a normal browser at http://localhost:1420. Projects are then kept in the browser's storage, so you can try the timeline, text, tour and layout without the desktop shell; importing media and exporting need the desktop app.
 
 Run the backend tests (they render real files when FFmpeg is installed):
 
@@ -74,7 +82,7 @@ src/                 React + TypeScript UI
   engine/preview.ts  plays the timeline: one media element per clip, synced to a clock, composited on a canvas
   engine/draw.ts     drawing shared by preview and export (transforms, filters, text)
   engine/export.ts   flattens the timeline into an export request
-  components/        Home, timeline, preview, inspector, export dialog
+  components/        Home, timeline, preview, inspector, export dialog, onboarding
 src-tauri/src/
   media.rs           probing, preview proxies, thumbnail strips, waveforms
   export.rs          builds a single FFmpeg filter graph for the whole timeline
