@@ -1,7 +1,7 @@
 import { useStore } from "../store";
 import { goHome, saveNow } from "../lib/actions";
 import { projectDuration } from "../lib/timeline";
-import { BrandMark, IconBack, IconCheck, IconExport, IconRedo, IconUndo } from "./Icons";
+import { BrandMark, IconBack, IconCheck, IconExport, IconHelp, IconRedo, IconUndo } from "./Icons";
 
 export function TopBar() {
   const name = useStore((s) => s.project.name);
@@ -61,6 +61,9 @@ export function TopBar() {
         {status}
       </div>
 
+      <button className="icon-btn" onClick={() => set({ helpOpen: true })} aria-label="Help and keyboard shortcuts" title="Shortcuts and tour (?)">
+        <IconHelp />
+      </button>
       <button className="btn primary" onClick={() => set({ exportOpen: true })} disabled={!hasContent} title={hasContent ? "Export video (Ctrl+E)" : "Add something to the timeline first"}>
         <IconExport /> Export
       </button>

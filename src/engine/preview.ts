@@ -103,10 +103,13 @@ export class PreviewEngine {
       }
       this.dirty = true;
     }
-    this.sync(s.project, s.media, t, s.playing);
+    // Parked at the very end, show the last frame instead of an empty canvas.
+    const total = projectDuration(s.project);
+    const shown = !s.playing && total > 0 && t >= total ? Math.max(0, total - 0.5 / s.project.fps) : t;
+    this.sync(s.project, s.media, shown, s.playing);
     if (this.dirty) {
       this.dirty = false;
-      this.draw(s.project, s.media, t);
+      this.draw(s.project, s.media, shown);
     }
   }
 

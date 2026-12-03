@@ -79,6 +79,22 @@ export function Timeline() {
     [],
   );
 
+  // When the first clip lands on an empty timeline, zoom so the whole edit fits.
+  useEffect(
+    () =>
+      useStore.subscribe((s, prev) => {
+        if (s.project === prev.project || prev.view !== "editor") return;
+        const before = projectDuration(prev.project);
+        const after = projectDuration(s.project);
+        const el = scrollRef.current;
+        if (before > 0 || after <= 0 || !el) return;
+        const w = el.clientWidth - HEAD_W - 60;
+        s.setZoom(clamp(w / after, 2, 120));
+        el.scrollLeft = 0;
+      }),
+    [],
+  );
+
   const fit = () => {
     const d = projectDuration(useStore.getState().project);
     if (d > 0) {
@@ -99,6 +115,7 @@ export function Timeline() {
           ))}
           <TimelineEmpty />
           <div className="timeline-pad" />
+          <SnapLine zoom={zoom} />
           <Playhead zoom={zoom} />
         </div>
       </div>
@@ -289,7 +306,22 @@ const TrackRow = memo(function TrackRow({ track, project, zoom, vp, snap }: { tr
         data-track-id={track.id}
         data-track-kind={track.kind}
         onPointerDown={(e) => {
-          if (e.target === e.currentTarget) useStore.getState().select([]);
+          if (e.target !== e.currentTarget || e.button !== 0) return;
+          // Clicking empty space clears the selection and moves the playhead there; keep dragging to scrub.
+          const lane = e.currentTarget;
+          const s = useStore.getState();
+          s.select([]);
+          s.setPlaying(false);
+          const seek = (x: number) => s.setTime((x - lane.getBoundingClientRect().left) / useStore.getState().zoom);
+          seek(e.clientX);
+          lane.setPointerCapture(e.pointerId);
+          const move = (ev: PointerEvent) => seek(ev.clientX);
+          const up = () => {
+            lane.removeEventListener("pointermove", move);
+            lane.removeEventListener("pointerup", up);
+          };
+          lane.addEventListener("pointermove", move);
+          lane.addEventListener("pointerup", up);
         }}
         onContextMenu={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -396,6 +428,7 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
           else if (el?.dataset.trackId && el.dataset.trackKind === trackKindFor(orig.kind)) targetTrack = el.dataset.trackId;
         }
 
+        let snapped: number | null = null;
         const rulerEl = document.querySelector(".timeline .ruler");
         const pointerT = rulerEl ? (ev.clientX - rulerEl.getBoundingClientRect().left) / z : orig.start + dt;
 
@@ -409,8 +442,13 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
             if (tol) {
               const a = nearest(start, pts, tol);
               const b = nearest(start + orig.duration, pts, tol);
-              if (a !== null && (b === null || Math.abs(a - start) <= Math.abs(b - start - orig.duration))) start = a;
-              else if (b !== null) start = b - orig.duration;
+              if (a !== null && (b === null || Math.abs(a - start) <= Math.abs(b - start - orig.duration))) {
+                start = a;
+                snapped = a;
+              } else if (b !== null) {
+                start = b - orig.duration;
+                snapped = b;
+              }
             }
             c.start = Math.max(0, start);
             let dest = p.tracks.find((t) => t.id === targetTrack)!;
@@ -435,7 +473,10 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
             dt = clamp(dt, Math.max(minDt, -orig.start), orig.duration - MIN_CLIP);
             if (tol && !f.track.main) {
               const sp = nearest(orig.start + dt, pts, tol);
-              if (sp !== null) dt = clamp(sp - orig.start, Math.max(minDt, -orig.start), orig.duration - MIN_CLIP);
+              if (sp !== null) {
+                dt = clamp(sp - orig.start, Math.max(minDt, -orig.start), orig.duration - MIN_CLIP);
+                snapped = sp;
+              }
             }
             if (!f.track.main) c.start = orig.start + dt;
             c.duration = orig.duration - dt;
@@ -446,17 +487,25 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
             let d = clamp(orig.duration + dt, MIN_CLIP, maxD);
             if (tol) {
               const sp = nearest(orig.start + d, pts, tol);
-              if (sp !== null) d = clamp(sp - orig.start, MIN_CLIP, maxD);
+              if (sp !== null) {
+                d = clamp(sp - orig.start, MIN_CLIP, maxD);
+                snapped = sp;
+              }
             }
             c.duration = d;
             if (!f.track.main && collides(f.track, c.start, c.duration, c.id)) resolveOverlaps(f.track, c.id);
           }
         });
+        // On the magnetic main track clips are re-packed, so a snap there is not where the clip ends up.
+        const onMain = mode === "move" && useStore.getState().project.tracks.find((t) => t.clips.some((x) => x.id === clip.id))?.main;
+        const next = onMain ? null : snapped;
+        if (useStore.getState().snapAt !== next) useStore.setState({ snapAt: next });
       };
       const up = () => {
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
         document.body.classList.remove("dragging", "trimming");
+        useStore.setState({ snapAt: null });
         if (started) useStore.getState().end();
       };
       window.addEventListener("pointermove", move);
@@ -594,6 +643,12 @@ function WaveformView({ clip, media, zoom, height, vp, x }: { clip: Clip; media:
 
   if (to <= from) return null;
   return <canvas ref={ref} className="wave" style={{ left: from, width: cw, height }} aria-hidden="true" />;
+}
+
+function SnapLine({ zoom }: { zoom: number }) {
+  const at = useStore((s) => s.snapAt);
+  if (at === null) return null;
+  return <div className="snap-line" style={{ left: HEAD_W + at * zoom }} aria-hidden="true" />;
 }
 
 function Playhead({ zoom }: { zoom: number }) {

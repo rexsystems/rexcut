@@ -1,29 +1,72 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { MEDIA_EXTENSIONS, api, isDesktop } from "../api";
 import { useStore } from "../store";
-import type { Project, SavedProject } from "../types";
-import { newProject } from "./timeline";
+import type { Media, Project, SavedProject } from "../types";
+import { ASPECT_PRESETS, newProject } from "./timeline";
 
 const store = () => useStore.getState();
 
-export async function importPaths(paths: string[]) {
-  const files = paths.filter((p) => {
+function mediaFiles(paths: string[]) {
+  return paths.filter((p) => {
     const ext = p.split(".").pop()?.toLowerCase() ?? "";
     return MEDIA_EXTENSIONS.includes(ext) || !p.includes(".");
   });
+}
+
+/** Imports files into the library. With `toTimeline`, they are also placed on the timeline in order. */
+export async function importPaths(paths: string[], opts?: { toTimeline?: boolean }): Promise<Media[]> {
+  const files = mediaFiles(paths);
   if (files.length === 0) {
     if (paths.length) store().toast("error", "None of those files look like video, audio or images.");
-    return;
+    return [];
   }
   store().set({ importing: store().importing + files.length });
   try {
     const res = await api.importMedia(files);
     store().addMedia(res.media);
     for (const e of res.errors) store().toast("error", `Could not import ${e}`);
+    if (opts?.toTimeline) store().appendMedia(res.media.map((m) => m.id));
+    else if (res.media.length) store().toast("info", res.media.length === 1 ? `Imported ${res.media[0].name}` : `Imported ${res.media.length} files`);
+    return res.media;
   } catch (e) {
     store().toast("error", `Import failed: ${String(e)}`);
+    return [];
   } finally {
     store().set({ importing: Math.max(0, store().importing - files.length) });
+  }
+}
+
+/** The preset whose shape is closest to the picture, so a phone video starts as 9:16. */
+export function presetFor(width: number, height: number) {
+  if (!width || !height) return ASPECT_PRESETS[0];
+  const r = Math.log(width / height);
+  return ASPECT_PRESETS.reduce((best, a) => (Math.abs(Math.log(a.w / a.h) - r) < Math.abs(Math.log(best.w / best.h) - r) ? a : best));
+}
+
+/** Files dropped on the home screen: a new project shaped like the first video, with everything on the timeline. */
+export async function quickStart(paths: string[]) {
+  const files = mediaFiles(paths);
+  if (files.length === 0) {
+    store().toast("error", "None of those files look like video, audio or images.");
+    return;
+  }
+  if (!isDesktop()) return store().toast("error", "Importing needs the RexCut desktop app.");
+  store().set({ importing: files.length });
+  try {
+    const res = await api.importMedia(files);
+    for (const e of res.errors) store().toast("error", `Could not import ${e}`);
+    if (res.media.length === 0) return;
+    const first = res.media.find((m) => m.kind === "video") ?? res.media.find((m) => m.kind === "image") ?? res.media[0];
+    const shape = presetFor(first.width, first.height);
+    const name = first.name.replace(/\.[^.]+$/, "");
+    await createProject(name, shape.w, shape.h);
+    store().addMedia(res.media);
+    store().appendMedia(res.media.map((m) => m.id));
+    store().set({ selection: [] });
+  } catch (e) {
+    store().toast("error", `Could not start the project: ${String(e)}`);
+  } finally {
+    store().set({ importing: 0 });
   }
 }
 
@@ -74,7 +117,7 @@ let saving: Promise<boolean> | null = null;
 
 export async function saveNow(): Promise<boolean> {
   const s = store();
-  if (!s.filePath || !isDesktop()) return false;
+  if (!s.filePath) return false;
   if (saving) await saving;
   const path = store().filePath!;
   const projectAtSave = store().project;
@@ -149,6 +192,7 @@ export async function openProjectPath(path: string) {
 }
 
 export async function openProjectFile() {
+  if (!isDesktop()) return store().toast("error", "Opening project files needs the RexCut desktop app.");
   const path = await open({ title: "Open project", filters: [{ name: "RexCut project", extensions: ["rexcut"] }] });
   if (!path || Array.isArray(path)) return;
   if (store().view === "editor") await saveNow();
@@ -158,6 +202,7 @@ export async function openProjectFile() {
 export async function goHome() {
   const s = store();
   s.setPlaying(false);
-  if (s.dirty) await saveNow();
+  // Always save on the way out so the project card gets a fresh poster frame.
+  await saveNow();
   store().set({ view: "home", selection: [], exportOpen: false });
 }

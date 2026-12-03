@@ -3,7 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useStore } from "./store";
 import { api, isDesktop, onMediaUpdate } from "./api";
-import { importPaths, openProjectFile, pickAndImport, saveNow, startAutosave } from "./lib/actions";
+import { importPaths, openProjectFile, pickAndImport, quickStart, saveNow, startAutosave } from "./lib/actions";
 import { TopBar } from "./components/TopBar";
 import { MediaPanel } from "./components/MediaPanel";
 import { Preview } from "./components/Preview";
@@ -13,6 +13,8 @@ import { ExportDialog } from "./components/ExportDialog";
 import { IconClose } from "./components/Icons";
 import { Home } from "./components/Home";
 import { ContextMenu } from "./components/ContextMenu";
+import { EditorTour, ShortcutsDialog, Welcome, maybeStartTour } from "./components/Onboarding";
+import { clipEnd } from "./lib/timeline";
 
 export function App() {
   const view = useStore((s) => s.view);
@@ -24,9 +26,19 @@ export function App() {
     <>
       {view === "home" ? <HomeShell /> : <Editor />}
       <Toasts />
+      <EditorTour />
+      <ShortcutsDialog />
       {dropping && view === "editor" && (
         <div className="drop-overlay" aria-hidden="true">
           <p>Drop to import</p>
+        </div>
+      )}
+      {dropping && view === "home" && (
+        <div className="home-drop" aria-hidden="true">
+          <p>
+            Drop to start a new project
+            <small>The shape follows your first video, and every file lands on the timeline in order.</small>
+          </p>
         </div>
       )}
     </>
@@ -38,6 +50,7 @@ function HomeShell() {
     <div className="home-shell">
       <FfmpegBanner />
       <Home />
+      <Welcome />
     </div>
   );
 }
@@ -45,6 +58,7 @@ function HomeShell() {
 function Editor() {
   const [timelineH, setTimelineH] = useState(() => Math.round(window.innerHeight * 0.36));
   useShortcuts();
+  useEffect(() => maybeStartTour(), []);
   return (
     <div className="app" style={{ ["--timeline-h" as string]: `${timelineH}px` }}>
       <TopBar />
@@ -98,7 +112,7 @@ function FfmpegBanner() {
   if (!isDesktop()) {
     return (
       <div className="banner error" role="alert">
-        This is the RexCut interface running in a browser. Start it with <code>pnpm tauri dev</code> to import and export.
+        Browser preview: try projects, text and the timeline here. Run <code>pnpm tauri dev</code> for the desktop app, which imports media and exports.
       </div>
     );
   }
@@ -166,7 +180,15 @@ function useDesktopIntegration(setDropping: (v: boolean) => void) {
         else if (e.payload.type === "leave") setDropping(false);
         else if (e.payload.type === "drop") {
           setDropping(false);
-          if (useStore.getState().view === "editor") void importPaths(e.payload.paths);
+          const paths = e.payload.paths;
+          if (useStore.getState().view === "home") {
+            void quickStart(paths);
+            return;
+          }
+          // Files dropped straight onto the timeline also go onto it, in order.
+          const k = window.devicePixelRatio || 1;
+          const at = document.elementFromPoint(e.payload.position.x / k, e.payload.position.y / k);
+          void importPaths(paths, { toTimeline: !!at?.closest(".timeline") });
         }
       }),
       getCurrentWindow().onCloseRequested(async () => {
@@ -212,10 +234,16 @@ function useShortcuts() {
       }
       if (mod && key === "e") {
         e.preventDefault();
-        if (!s.exportOpen) s.set({ exportOpen: true });
+        if (!s.exportOpen && s.tour === null) s.set({ exportOpen: true, helpOpen: false });
         return;
       }
-      if (typing || s.exportOpen || s.menu) return;
+      if (typing || s.exportOpen || s.menu || s.helpOpen || s.tour !== null) return;
+
+      if (e.key === "?" || (key === "/" && e.shiftKey)) {
+        e.preventDefault();
+        s.set({ helpOpen: true });
+        return;
+      }
 
       if (mod && key === "z") {
         e.preventDefault();
@@ -245,9 +273,18 @@ function useShortcuts() {
         s.select(s.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
       } else if (mod) {
         return;
-      } else if (key === " " && !target.closest("button")) {
+      } else if (key === " " && !target.closest("[role=menu], [role=tablist], .seg, .chips")) {
+        // Space is play/pause everywhere, as in every editor: a focused toolbar button must not swallow it.
         e.preventDefault();
         s.setPlaying(!s.playing);
+      } else if (key === "arrowup" || key === "arrowdown") {
+        if (target.closest(".splitter")) return;
+        e.preventDefault();
+        s.setPlaying(false);
+        // Jump to the previous / next cut: any clip edge on any track.
+        const edges = [...new Set(s.project.tracks.flatMap((t) => t.clips.flatMap((c) => [c.start, clipEnd(c)])))].sort((a, b) => a - b);
+        const next = key === "arrowdown" ? edges.find((x) => x > s.time + 1e-3) : [...edges].reverse().find((x) => x < s.time - 1e-3);
+        s.setTime(next ?? (key === "arrowdown" ? Infinity : 0));
       } else if (key === "s") {
         s.splitAtPlayhead();
       } else if (key === "q") {

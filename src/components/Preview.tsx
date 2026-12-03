@@ -70,96 +70,171 @@ function EmptyHint() {
 }
 
 type DragMode = "move" | "scale" | "rotate";
+type Guides = { v: boolean; h: boolean; angle: number | null };
+const NO_GUIDES: Guides = { v: false, h: false, angle: null };
 
-/** Drag to move the selected clip, a corner to scale it, the top knob to rotate it. Double-click text to edit the words. */
+/** Topmost visible clip under a point of the preview, in the same order the canvas draws them. */
+function hitTest(x: number, y: number, w: number, h: number): string | null {
+  const s = useStore.getState();
+  const t = s.time;
+  for (const track of s.project.tracks) {
+    if (track.kind === "audio" || track.hidden) continue;
+    for (let i = track.clips.length - 1; i >= 0; i--) {
+      const c = track.clips[i];
+      if (t < c.start || t >= clipEnd(c) || !isVisual(c) || c.opacity <= 0.02) continue;
+      const m = c.mediaId ? s.media[c.mediaId] : undefined;
+      if (c.kind !== "text" && !m) continue;
+      const box = clipBox(c, w, h, m?.width ?? 0, m?.height ?? 0);
+      const a = (-box.rotation * Math.PI) / 180;
+      const dx = x - box.cx;
+      const dy = y - box.cy;
+      const lx = dx * Math.cos(a) - dy * Math.sin(a);
+      const ly = dx * Math.sin(a) + dy * Math.cos(a);
+      if (Math.abs(lx) <= box.w / 2 && Math.abs(ly) <= box.h / 2) return c.id;
+    }
+  }
+  return null;
+}
+
+/** Move, scale or rotate a clip with the pointer. One whole gesture is one undo step. */
+function transform(mode: DragMode, clipId: string, e: React.PointerEvent, frame: Element, w: number, h: number, setGuides: (g: Guides) => void) {
+  const s = useStore.getState();
+  const f = s.project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+  if (!f) return;
+  const m = f.mediaId ? s.media[f.mediaId] : undefined;
+  const box = clipBox(f, w, h, m?.width ?? 0, m?.height ?? 0);
+  const rect = frame.getBoundingClientRect();
+  const cx = rect.left + box.cx;
+  const cy = rect.top + box.cy;
+  const sx = e.clientX;
+  const sy = e.clientY;
+  const start = { x: f.x, y: f.y, scale: f.scale, rotation: f.rotation };
+  const startDist = Math.max(1, Math.hypot(sx - cx, sy - cy));
+  const startAngle = Math.atan2(sy - cy, sx - cx);
+  let begun = false;
+  const move = (ev: PointerEvent) => {
+    if (!begun) {
+      if (mode === "move" && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 2) return;
+      begun = true;
+      s.setPlaying(false);
+      s.begin();
+    }
+    const g: Guides = { v: false, h: false, angle: null };
+    s.updateFromBase((p) => {
+      for (const t of p.tracks)
+        for (const c of t.clips) {
+          if (c.id !== clipId) continue;
+          if (mode === "move") {
+            let nx = start.x + (ev.clientX - sx) / w;
+            let ny = start.y + (ev.clientY - sy) / h;
+            // Snap to the canvas centre lines unless Alt is held.
+            if (!ev.altKey && Math.abs(nx) * w < 6) (nx = 0), (g.v = true);
+            if (!ev.altKey && Math.abs(ny) * h < 6) (ny = 0), (g.h = true);
+            c.x = nx;
+            c.y = ny;
+          } else if (mode === "scale") {
+            const dist = Math.hypot(ev.clientX - cx, ev.clientY - cy);
+            c.scale = Math.max(0.05, Math.min(10, (start.scale * dist) / startDist));
+          } else {
+            let a = start.rotation + ((Math.atan2(ev.clientY - cy, ev.clientX - cx) - startAngle) * 180) / Math.PI;
+            a = ((((a + 180) % 360) + 360) % 360) - 180;
+            // Hold Shift for free rotation; otherwise stick to right angles when close.
+            const right = Math.round(a / 90) * 90;
+            if (!ev.shiftKey && Math.abs(a - right) < 4) a = right === 180 ? -180 : right;
+            c.rotation = Math.round(a * 10) / 10;
+            g.angle = c.rotation;
+          }
+        }
+    });
+    setGuides(g);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    setGuides(NO_GUIDES);
+    if (begun) useStore.getState().end();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+/**
+ * Click anything in the picture to select it and drag it straight away. The selected clip gets
+ * corner handles to scale and a knob to rotate. Double-click text to edit the words.
+ */
 function SelectionOverlay({ w, h }: { w: number; h: number }) {
   const clip = useStore(selectedClip);
   const time = useStore((s) => s.time);
   const media = useStore((s) => (clip?.mediaId ? s.media[clip.mediaId] : undefined));
   const hidden = useStore((s) => (clip ? s.project.tracks.find((t) => t.clips.some((c) => c.id === clip.id))?.hidden : true));
-  const [guides, setGuides] = useState({ v: false, h: false, angle: null as number | null });
-  const { update, begin, end } = useStore.getState();
+  const [guides, setGuides] = useState<Guides>(NO_GUIDES);
 
-  if (!clip || !isVisual(clip) || hidden || w < 2 || time < clip.start || time >= clipEnd(clip)) return null;
-  const box = clipBox(clip, w, h, media?.width ?? 0, media?.height ?? 0);
-  const knob = box.cy - box.h / 2 > 34 ? "top" : box.cy + box.h / 2 < h - 34 ? "bottom" : "inside";
+  const pick = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const frame = e.currentTarget.parentElement!;
+    const r = frame.getBoundingClientRect();
+    const id = hitTest(e.clientX - r.left, e.clientY - r.top, w, h);
+    const s = useStore.getState();
+    if (!id) {
+      s.select([]);
+      return;
+    }
+    e.preventDefault();
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      s.select([id], true);
+      return;
+    }
+    s.select([id]);
+    transform("move", id, e, frame, w, h, setGuides);
+  };
+
+  const showBox = clip && isVisual(clip) && !hidden && w >= 2 && time >= clip.start && time < clipEnd(clip);
+  const box = showBox ? clipBox(clip, w, h, media?.width ?? 0, media?.height ?? 0) : null;
+  const knob = box ? (box.cy - box.h / 2 > 34 ? "top" : box.cy + box.h / 2 < h - 34 ? "bottom" : "inside") : "top";
 
   const drag = (mode: DragMode) => (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !clip) return;
     e.preventDefault();
     e.stopPropagation();
-    const handle = e.currentTarget as HTMLElement;
-    handle.setPointerCapture(e.pointerId);
-    const rect = handle.closest(".preview-frame")!.getBoundingClientRect();
-    const cx = rect.left + box.cx;
-    const cy = rect.top + box.cy;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const start = { x: clip.x, y: clip.y, scale: clip.scale, rotation: clip.rotation };
-    const startDist = Math.max(1, Math.hypot(sx - cx, sy - cy));
-    const startAngle = Math.atan2(sy - cy, sx - cx);
-    begin();
-    const move = (ev: PointerEvent) => {
-      const g = { v: false, h: false, angle: null as number | null };
-      update((p) => {
-        for (const t of p.tracks)
-          for (const c of t.clips) {
-            if (c.id !== clip.id) continue;
-            if (mode === "move") {
-              let nx = start.x + (ev.clientX - sx) / w;
-              let ny = start.y + (ev.clientY - sy) / h;
-              // Snap to the canvas centre lines unless Alt is held.
-              if (!ev.altKey && Math.abs(nx) * w < 6) (nx = 0), (g.v = true);
-              if (!ev.altKey && Math.abs(ny) * h < 6) (ny = 0), (g.h = true);
-              c.x = nx;
-              c.y = ny;
-            } else if (mode === "scale") {
-              const dist = Math.hypot(ev.clientX - cx, ev.clientY - cy);
-              c.scale = Math.max(0.05, Math.min(10, (start.scale * dist) / startDist));
-            } else {
-              let a = start.rotation + ((Math.atan2(ev.clientY - cy, ev.clientX - cx) - startAngle) * 180) / Math.PI;
-              a = ((((a + 180) % 360) + 360) % 360) - 180;
-              // Hold Shift for free rotation; otherwise stick to right angles when close.
-              const right = Math.round(a / 90) * 90;
-              if (!ev.shiftKey && Math.abs(a - right) < 4) a = right === 180 ? -180 : right;
-              c.rotation = Math.round(a * 10) / 10;
-              g.angle = c.rotation;
-            }
-          }
-      });
-      setGuides(g);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      setGuides({ v: false, h: false, angle: null });
-      end();
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    transform(mode, clip.id, e, (e.currentTarget as HTMLElement).closest(".preview-frame")!, w, h, setGuides);
   };
 
   return (
     <>
+      <div
+        className="pick-layer"
+        onPointerDown={pick}
+        onDoubleClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          const id = hitTest(e.clientX - r.left, e.clientY - r.top, w, h);
+          const c = id ? useStore.getState().project.tracks.flatMap((t) => t.clips).find((x) => x.id === id) : undefined;
+          if (c?.kind === "text") window.dispatchEvent(new CustomEvent("rexcut:edit-text"));
+        }}
+        aria-hidden="true"
+      />
       {guides.v && <span className="guide v" aria-hidden="true" />}
       {guides.h && <span className="guide h" aria-hidden="true" />}
-      <div
-        className="sel-box"
-        style={{ left: box.cx - box.w / 2, top: box.cy - box.h / 2, width: box.w, height: box.h, transform: `rotate(${box.rotation}deg)` }}
-        onPointerDown={drag("move")}
-        onDoubleClick={() => clip.kind === "text" && window.dispatchEvent(new CustomEvent("rexcut:edit-text"))}
-        aria-hidden="true"
-      >
-        {(["nw", "ne", "sw", "se"] as const).map((c) => (
-          <span key={c} className={`sel-handle ${c}`} onPointerDown={drag("scale")} />
-        ))}
-        <span className={`sel-rotate ${knob}`} onPointerDown={drag("rotate")} title="Drag to rotate. Hold Shift for free angles." />
-        {guides.angle !== null && (
-          <span className="sel-angle" style={{ transform: `translateX(-50%) rotate(${-box.rotation}deg)` }}>
-            {guides.angle}°
-          </span>
-        )}
-      </div>
+      {box && clip && (
+        <div
+          className="sel-box"
+          style={{ left: box.cx - box.w / 2, top: box.cy - box.h / 2, width: box.w, height: box.h, transform: `rotate(${box.rotation}deg)` }}
+          onPointerDown={drag("move")}
+          onDoubleClick={() => clip.kind === "text" && window.dispatchEvent(new CustomEvent("rexcut:edit-text"))}
+          aria-hidden="true"
+        >
+          {(["nw", "ne", "sw", "se"] as const).map((c) => (
+            <span key={c} className={`sel-handle ${c}`} onPointerDown={drag("scale")} />
+          ))}
+          <span className={`sel-rotate ${knob}`} onPointerDown={drag("rotate")} title="Drag to rotate. Hold Shift for free angles." />
+          {guides.angle !== null && (
+            <span className="sel-angle" style={{ transform: `translateX(-50%) rotate(${-box.rotation}deg)` }}>
+              {guides.angle}°
+            </span>
+          )}
+        </div>
+      )}
     </>
   );
 }

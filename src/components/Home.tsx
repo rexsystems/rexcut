@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type ProjectSummary } from "../api";
+import { api, isDesktop, type ProjectSummary } from "../api";
 import { useStore } from "../store";
 import { createProject, openProjectFile, openProjectPath } from "../lib/actions";
 import { formatDuration } from "../lib/time";
-import { BrandMark, IconDuplicate, IconFolder, IconTrash } from "./Icons";
+import { BrandMark, IconDuplicate, IconFolder, IconHelp, IconImport, IconTrash } from "./Icons";
 
 const FORMATS = [
   { label: "16:9", w: 1920, h: 1080, use: "YouTube, landscape" },
@@ -69,7 +69,8 @@ export function Home() {
   };
 
   const remove = async (p: ProjectSummary) => {
-    const ok = await ask(`Delete "${p.name}"? The project file is removed. Your media files are not touched.`, { title: "Delete project", kind: "warning", okLabel: "Delete", cancelLabel: "Keep" });
+    const msg = `Delete "${p.name}"? The project file is removed. Your media files are not touched.`;
+    const ok = isDesktop() ? await ask(msg, { title: "Delete project", kind: "warning", okLabel: "Delete", cancelLabel: "Keep" }) : window.confirm(msg);
     if (!ok) return;
     try {
       await api.deleteProject(p.path);
@@ -97,9 +98,14 @@ export function Home() {
             Rex<span>Cut</span>
           </span>
         </div>
-        <button className="btn ghost" onClick={openProjectFile}>
-          <IconFolder /> Open project file
-        </button>
+        <div className="home-head-actions">
+          <button className="icon-btn" onClick={() => useStore.getState().set({ helpOpen: true })} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+            <IconHelp />
+          </button>
+          <button className="btn ghost" onClick={openProjectFile}>
+            <IconFolder /> Open project file
+          </button>
+        </div>
       </header>
 
       <main className="home-main">
@@ -128,6 +134,12 @@ export function Home() {
               );
             })}
           </ul>
+          <p className="home-quick">
+            <IconImport />
+            <span>
+              <strong>In a hurry?</strong> Drop videos, photos or music anywhere on this screen. RexCut makes a project shaped like your first video and lines everything up on the timeline.
+            </span>
+          </p>
         </section>
 
         <section className="home-projects" aria-labelledby="projects-title">

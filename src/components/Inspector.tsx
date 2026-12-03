@@ -133,6 +133,23 @@ function Section({ title, children, action }: { title: string; children: ReactNo
   );
 }
 
+/** How long a photo or a title stays on screen; video and audio get their length from trimming. */
+function LengthSection({ clip }: { clip: Clip }) {
+  const setDuration = useStore((s) => s.setClipDuration);
+  return (
+    <Section title="On screen for">
+      <div className="chips" role="group" aria-label="Length presets">
+        {[1, 2, 3, 5, 10].map((v) => (
+          <button key={v} className="chip" aria-pressed={Math.abs(clip.duration - v) < 1e-3} onClick={() => setDuration(clip.id, v)}>
+            {v} s
+          </button>
+        ))}
+      </div>
+      <Slider label="Length" value={clip.duration} min={0.1} max={Math.max(60, clip.duration)} step={0.1} unit="s" onChange={(v) => setDuration(clip.id, v)} />
+    </Section>
+  );
+}
+
 function TextTab({ clip }: { clip: Clip }) {
   const set = useClipUpdate(clip.id);
   const t = clip.text!;
@@ -181,6 +198,7 @@ function TextTab({ clip }: { clip: Clip }) {
         <Slider label="Outline width" value={t.stroke} min={0} max={20} step={0.5} unit="px" reset={0} onChange={(v) => setText({ stroke: v })} />
         <Toggle label="Background box" checked={!!t.background} onChange={(v) => setText({ background: v ? "rgba(0,0,0,0.6)" : null })} />
       </Section>
+      <LengthSection clip={clip} />
     </>
   );
 }
@@ -224,6 +242,7 @@ function BasicTab({ clip, media }: { clip: Clip; media?: Media }) {
       <Section title="Blend">
         <Slider label="Opacity" value={clip.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.opacity = v))} />
       </Section>
+      {clip.kind === "image" && <LengthSection clip={clip} />}
     </>
   );
 }
@@ -385,21 +404,14 @@ function ProjectInspector() {
           <dd>Split at playhead</dd>
           <dt>Q / W</dt>
           <dd>Cut before / after playhead</dd>
-          <dt>Ctrl+C / Ctrl+V</dt>
-          <dd>Copy / paste at playhead</dd>
-          <dt>Ctrl+D</dt>
-          <dd>Duplicate</dd>
-          <dt>Delete</dt>
-          <dd>Delete selected</dd>
-          <dt>← →</dt>
-          <dd>One frame (Shift: 1 s)</dd>
+          <dt>↑ / ↓</dt>
+          <dd>Previous / next cut</dd>
           <dt>Ctrl+Z</dt>
           <dd>Undo (Shift: redo)</dd>
-          <dt>Ctrl + wheel</dt>
-          <dd>Zoom the timeline</dd>
-          <dt>Right-click</dt>
-          <dd>Clip menu</dd>
         </dl>
+        <button className="btn small" onClick={() => useStore.getState().set({ helpOpen: true })}>
+          All shortcuts <kbd>?</kbd>
+        </button>
       </Section>
     </div>
   );

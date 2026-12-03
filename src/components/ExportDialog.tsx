@@ -6,7 +6,7 @@ import { CODECS, buildExportRequest, type Codec, type Quality } from "../engine/
 import { projectDuration } from "../lib/timeline";
 import { formatDuration } from "../lib/time";
 import { Toggle } from "./Controls";
-import { IconClose } from "./Icons";
+import { IconCheck, IconClose, IconFolder } from "./Icons";
 
 type Phase = { kind: "setup" } | { kind: "running"; p: ExportProgress } | { kind: "done"; path: string; seconds: number } | { kind: "error"; message: string };
 
@@ -199,11 +199,22 @@ function ExportDialogInner() {
 
       {phase.kind === "done" && (
         <div className="dialog-body">
-          <p className="done-title">Export finished in {formatDuration(phase.seconds)}</p>
+          <p className="done-title">
+            <span className="done-check" aria-hidden="true">
+              <IconCheck />
+            </span>
+            Export finished in {formatDuration(phase.seconds)}
+          </p>
           <p className="muted path">{phase.path}</p>
           <footer className="dialog-foot">
             <button className="btn ghost" onClick={() => setPhase({ kind: "setup" })}>
               Export again
+            </button>
+            <button
+              className="btn"
+              onClick={() => api.revealPath(phase.path).catch((e) => useStore.getState().toast("error", String(e)))}
+            >
+              <IconFolder /> Show in folder
             </button>
             <button className="btn primary" onClick={close}>
               Back to editing

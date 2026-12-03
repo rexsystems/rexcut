@@ -219,6 +219,13 @@ export const IconSettings = () => (
   </Svg>
 );
 
+export const IconHelp = () => (
+  <Svg>
+    <circle cx="8" cy="8" r="6.2" />
+    <path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.75c-.5.2-.8.6-.8 1.1v.4" />
+    <circle cx="8" cy="11.6" r=".4" fill="currentColor" />
+  </Svg>
+);
 export const BrandMark = () => (
   <svg width="22" height="22" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
     <rect x="32" y="32" width="960" height="960" rx="216" fill="#202024" />

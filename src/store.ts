@@ -9,6 +9,7 @@ import {
   clipFromMedia,
   collides,
   findClip,
+  maxDuration,
   newProject,
   newTrack,
   packTrack,
@@ -61,6 +62,12 @@ interface State {
   clipboard: ClipboardItem[];
   /** Right-click menu for the selected clips, in viewport pixels. */
   menu: MenuState | null;
+  /** Step of the guided editor tour, or null when it is not showing. */
+  tour: number | null;
+  /** Keyboard shortcuts sheet. */
+  helpOpen: boolean;
+  /** Timeline time a dragged edge just snapped to, drawn as a guide line. */
+  snapAt: number | null;
 }
 
 interface Actions {
@@ -83,6 +90,10 @@ interface Actions {
   copySelected: () => void;
   paste: () => void;
   detachAudio: (id: string) => void;
+  /** Sets a clip's length on the timeline, keeping later clips on a free track clear of it. */
+  setClipDuration: (id: string, duration: number) => void;
+  /** Adds several library items one after another: visuals to the end of the main track, sounds to an audio track. */
+  appendMedia: (ids: string[]) => void;
   deleteSelected: () => void;
   duplicateSelected: () => void;
   select: (ids: string[], additive?: boolean) => void;
@@ -170,6 +181,9 @@ export const useStore = create<Store>((set, get) => ({
   saveState: "saved",
   clipboard: [],
   menu: null,
+  tour: null,
+  helpOpen: false,
+  snapAt: null,
 
   update(recipe, opts) {
     const s = get();
@@ -442,6 +456,46 @@ export const useStore = create<Store>((set, get) => ({
       audioId = a.id;
     });
     set({ selection: [audioId] });
+  },
+
+  setClipDuration(id, duration) {
+    const s = get();
+    const f = findClip(s.project, id);
+    if (!f) return;
+    const m = f.clip.mediaId ? s.media[f.clip.mediaId] : undefined;
+    const d = clamp(duration, MIN_CLIP, maxDuration(f.clip, m));
+    get().update((p) => {
+      const g = findClip(p, id);
+      if (!g) return;
+      g.clip.duration = d;
+      g.clip.fadeIn = Math.min(g.clip.fadeIn, d);
+      g.clip.fadeOut = Math.min(g.clip.fadeOut, d);
+      if (!g.track.main && collides(g.track, g.clip.start, d, id)) resolveOverlaps(g.track, id);
+    });
+  },
+
+  appendMedia(ids) {
+    const s = get();
+    const list = ids.map((id) => s.media[id]).filter((m): m is Media => !!m && !m.missing);
+    if (list.length === 0) return;
+    const added: string[] = [];
+    get().update((p) => {
+      for (const m of list) {
+        const clip = clipFromMedia(m, 0);
+        if (clip.kind === "audio") {
+          const track = trackFor(p, "audio", false);
+          clip.start = track.clips.reduce((e, c) => Math.max(e, c.start + c.duration), 0);
+          track.clips.push(clip);
+        } else {
+          const main = trackFor(p, "visual", true);
+          clip.start = Number.MAX_SAFE_INTEGER;
+          main.clips.push(clip);
+          packTrack(main);
+        }
+        added.push(clip.id);
+      }
+    });
+    set({ selection: added.slice(-1) });
   },
 
   deleteSelected() {

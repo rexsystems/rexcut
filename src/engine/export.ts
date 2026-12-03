@@ -32,7 +32,9 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
   for (let i = p.tracks.length - 1; i >= 0; i--) {
     const track = p.tracks[i];
     for (const c of track.clips) {
-      const m = c.mediaId ? media[c.mediaId] : undefined;
+      const found = c.mediaId ? media[c.mediaId] : undefined;
+      // A file that went missing is left out rather than failing the whole export.
+      const m = found && !found.missing ? found : undefined;
       const common = {
         start: c.start,
         duration: c.duration,

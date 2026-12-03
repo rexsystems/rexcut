@@ -53,7 +53,7 @@ export function playbackCaps(): PlaybackCaps {
   return capsCache;
 }
 
-export const api = {
+const desktopApi = {
   ffmpegStatus: () => invoke<FfmpegStatus>("ffmpeg_status"),
   importMedia: (paths: string[]) =>
     invoke<{ media: Media[]; errors: string[] }>("import_media", { paths, caps: playbackCaps() }),
@@ -67,13 +67,107 @@ export const api = {
   projectsFolder: () => invoke<string>("projects_folder"),
   deleteProject: (path: string) => invoke<void>("delete_project", { path }),
   duplicateProject: (path: string) => invoke<string>("duplicate_project", { path }),
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
 };
 
+/**
+ * Stand-in used when the UI runs in a plain browser (`pnpm dev`): projects live in
+ * localStorage so the editor can be tried with text clips. Media and export need the desktop app.
+ */
+function browserApi(): typeof desktopApi {
+  const PREFIX = "rexcut.web.project:";
+  const THUMB = "rexcut.web.thumb:";
+  const read = (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  };
+  const write = (k: string, v: string) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* quota or privacy mode: the project just is not kept */
+    }
+  };
+  const keys = () => {
+    const out: string[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith(PREFIX)) out.push(k.slice(PREFIX.length));
+      }
+    } catch {
+      /* ignore */
+    }
+    return out;
+  };
+  const needsDesktop = () => Promise.reject(new Error("this needs the RexCut desktop app"));
+  const newPath = (name: string) => {
+    const base = name.trim() || "Untitled project";
+    let path = `${base}.rexcut`;
+    for (let n = 2; read(PREFIX + path) !== null; n++) path = `${base} ${n}.rexcut`;
+    return path;
+  };
+  return {
+    ffmpegStatus: async () => ({ found: false, version: "", path: "", error: "browser" }),
+    importMedia: needsDesktop,
+    detectHardware: async () => ({ encoders: [] }),
+    exportVideo: needsDesktop,
+    cancelExport: async () => {},
+    saveProject: async (path, contents, thumb) => {
+      const data = JSON.parse(contents);
+      write(PREFIX + path, JSON.stringify({ modified: Date.now(), data }));
+      if (thumb) write(THUMB + path, thumb);
+    },
+    loadProject: async (path) => {
+      const raw = read(PREFIX + path);
+      if (!raw) throw new Error("project not found");
+      return JSON.stringify(JSON.parse(raw).data);
+    },
+    listProjects: async () =>
+      keys()
+        .map((path) => {
+          const { modified, data } = JSON.parse(read(PREFIX + path)!);
+          const p = data.project;
+          let duration = 0;
+          let clips = 0;
+          for (const t of p.tracks) for (const c of t.clips) (clips++, (duration = Math.max(duration, c.start + c.duration)));
+          return { path, name: p.name, width: p.width, height: p.height, duration, clips, modified, thumbUrl: read(THUMB + path) };
+        })
+        .sort((a, b) => b.modified - a.modified),
+    newProjectPath: async (name) => newPath(name),
+    projectsFolder: async () => "this browser",
+    deleteProject: async (path) => {
+      try {
+        localStorage.removeItem(PREFIX + path);
+        localStorage.removeItem(THUMB + path);
+      } catch {
+        /* ignore */
+      }
+    },
+    duplicateProject: async (path) => {
+      const { data } = JSON.parse(read(PREFIX + path) ?? "null") ?? {};
+      if (!data) throw new Error("project not found");
+      data.project.name = `${data.project.name} copy`;
+      const out = newPath(data.project.name);
+      write(PREFIX + out, JSON.stringify({ modified: Date.now(), data }));
+      return out;
+    },
+    revealPath: needsDesktop,
+  };
+}
+
+export const api = isDesktop() ? desktopApi : browserApi();
+
 export function onMediaUpdate(cb: (p: MediaPatch) => void): Promise<UnlistenFn> {
+  if (!isDesktop()) return Promise.resolve(() => {});
   return listen<MediaPatch>("media-update", (e) => cb(e.payload));
 }
 
 export function onExportProgress(cb: (p: ExportProgress) => void): Promise<UnlistenFn> {
+  if (!isDesktop()) return Promise.resolve(() => {});
   return listen<ExportProgress>("export-progress", (e) => cb(e.payload));
 }
 
