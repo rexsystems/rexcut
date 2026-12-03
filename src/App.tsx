@@ -46,11 +46,20 @@ export function App() {
 }
 
 function HomeShell() {
+  const importing = useStore((s) => s.importing);
   return (
     <div className="home-shell">
       <FfmpegBanner />
       <Home />
       <Welcome />
+      {importing > 0 && (
+        <div className="home-drop" role="status">
+          <p>
+            <span className="spinner" aria-hidden="true" /> Reading {importing} file{importing > 1 ? "s" : ""}…
+            <small>Your project opens in a moment.</small>
+          </p>
+        </div>
+      )}
     </div>
   );
 }
