@@ -142,6 +142,25 @@ fn duplicate_project(path: String) -> Result<String, String> {
     projects::duplicate(&path).map_err(|e| e.to_string())
 }
 
+/// Shows a file in the system file manager (selected where the platform supports it).
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.exists() {
+        return Err("the file is no longer there".into());
+    }
+    #[cfg(target_os = "windows")]
+    let res = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display())).spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open").arg("-R").arg(&p).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).spawn();
+    res.map(|_| ()).map_err(|e| format!("could not open the file manager: {e}"))
+}
+
 /// `rexcut render <request.json>`: renders an export request without opening a window.
 /// Handy for automation and for reproducing export bugs from a saved request.
 pub fn cli_render(path: &str) -> anyhow::Result<()> {
@@ -189,7 +208,8 @@ pub fn run() {
             new_project_path,
             projects_folder,
             delete_project,
-            duplicate_project
+            duplicate_project,
+            reveal_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running RexCut");
