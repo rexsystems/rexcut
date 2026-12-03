@@ -2653,3 +2653,83 @@ kbd {
   transform: translate(-50%, -50%);
   z-index: 2;
 }
+
+/* ---------- Saved text styles ---------- */
+
+.lib-sub {
+  margin: 16px 0 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+.my-styles-empty {
+  margin-top: 6px;
+}
+.my-styles-empty b {
+  color: var(--text);
+}
+.my-style {
+  position: relative;
+}
+.my-style-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.my-style:hover .my-style-del,
+.my-style-del:focus-visible {
+  opacity: 1;
+}
+.save-style {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.save-style input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--panel-2);
+}
+.save-style input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.chip-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+.my-style-chips .chip {
+  padding-right: 24px;
+}
+.chip-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+.chip-x {
+  margin-left: -22px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+}
+.chip-x:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}

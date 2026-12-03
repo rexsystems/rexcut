@@ -133,6 +133,77 @@ function Section({ title, children, action }: { title: string; children: ReactNo
   );
 }
 
+/** Save the current look as a style, or give this text one of the saved looks. */
+function MyStylesSection({ clip }: { clip: Clip }) {
+  const presets = useStore((s) => s.textPresets);
+  const { saveTextPreset, applyTextPreset, deleteTextPreset } = useStore.getState();
+  const [naming, setNaming] = useState<string | null>(null);
+  const t = clip.text!;
+  const same = (p: (typeof presets)[number]) => (Object.keys(p.style) as (keyof typeof p.style)[]).every((k) => p.style[k] === t[k]);
+  const save = () => {
+    saveTextPreset(clip.id, naming ?? "");
+    setNaming(null);
+  };
+  return (
+    <Section
+      title="My styles"
+      action={
+        naming === null && (
+          <button className="btn small" onClick={() => setNaming(t.content.split("\n")[0].slice(0, 24))}>
+            Save style
+          </button>
+        )
+      }
+    >
+      {naming !== null && (
+        <form
+          className="save-style"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
+          <label className="sr-only" htmlFor="style-name">
+            Style name
+          </label>
+          <input
+            id="style-name"
+            autoFocus
+            maxLength={40}
+            placeholder="Name this style"
+            value={naming}
+            onChange={(e) => setNaming(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setNaming(null))}
+          />
+          <button type="submit" className="btn small primary">
+            Save
+          </button>
+          <button type="button" className="btn small ghost" onClick={() => setNaming(null)}>
+            Cancel
+          </button>
+        </form>
+      )}
+      {presets.length === 0 ? (
+        naming === null && <p className="muted small">Font, size, colors, outline and box, saved together so you can reuse them in any project.</p>
+      ) : (
+        <div className="chips my-style-chips" role="group" aria-label="Apply a saved style">
+          {presets.map((p) => (
+            <span key={p.id} className="chip-wrap">
+              <button className="chip" aria-pressed={same(p)} onClick={() => applyTextPreset(p.id, [clip.id])} title={`Apply “${p.name}” to this text`}>
+                <span className="chip-swatch" style={{ background: p.style.background ?? p.style.color, boxShadow: p.style.stroke ? `inset 0 0 0 2px ${p.style.strokeColor}` : undefined }} aria-hidden="true" />
+                {p.name}
+              </button>
+              <button className="chip-x" onClick={() => deleteTextPreset(p.id)} aria-label={`Delete style ${p.name}`} title="Delete this style">
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 /** How long a photo or a title stays on screen; video and audio get their length from trimming. */
 function LengthSection({ clip }: { clip: Clip }) {
   const setDuration = useStore((s) => s.setClipDuration);
@@ -198,6 +269,7 @@ function TextTab({ clip }: { clip: Clip }) {
         <Slider label="Outline width" value={t.stroke} min={0} max={20} step={0.5} unit="px" reset={0} onChange={(v) => setText({ stroke: v })} />
         <Toggle label="Background box" checked={!!t.background} onChange={(v) => setText({ background: v ? "rgba(0,0,0,0.6)" : null })} />
       </Section>
+      <MyStylesSection clip={clip} />
       <LengthSection clip={clip} />
     </>
   );

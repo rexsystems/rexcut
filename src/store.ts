@@ -38,6 +38,34 @@ export interface Toast {
 
 const HISTORY_LIMIT = 200;
 
+/** A text look the user saved: everything about the text except the words. */
+export interface TextPreset {
+  id: string;
+  name: string;
+  style: Omit<TextStyle, "content">;
+  /** Words to start with when the style is added as a new clip. */
+  sample: string;
+}
+
+const PRESETS_KEY = "rexcut.textPresets.v1";
+
+function loadTextPresets(): TextPreset[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(PRESETS_KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((p) => p && p.id && p.style) : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeTextPresets(list: TextPreset[]) {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(list));
+  } catch {
+    /* storage unavailable: presets last for this session only */
+  }
+}
+
 interface State {
   project: Project;
   media: Record<string, Media>;
@@ -68,6 +96,8 @@ interface State {
   helpOpen: boolean;
   /** Timeline time a dragged edge just snapped to, drawn as a guide line. */
   snapAt: number | null;
+  /** Text styles the user saved, newest first. Kept across projects. */
+  textPresets: TextPreset[];
 }
 
 interface Actions {
@@ -92,6 +122,12 @@ interface Actions {
   detachAudio: (id: string) => void;
   /** Sets a clip's length on the timeline, keeping later clips on a free track clear of it. */
   setClipDuration: (id: string, duration: number) => void;
+  /** Saves the look of a text clip as a reusable style. */
+  saveTextPreset: (clipId: string, name: string) => void;
+  deleteTextPreset: (id: string) => void;
+  renameTextPreset: (id: string, name: string) => void;
+  /** Gives the selected text clips a saved look, keeping their words. */
+  applyTextPreset: (id: string, clipIds: string[]) => void;
   /** Adds several library items one after another: visuals to the end of the main track, sounds to an audio track. */
   appendMedia: (ids: string[]) => void;
   deleteSelected: () => void;
@@ -184,6 +220,7 @@ export const useStore = create<Store>((set, get) => ({
   tour: null,
   helpOpen: false,
   snapAt: null,
+  textPresets: loadTextPresets(),
 
   update(recipe, opts) {
     const s = get();
@@ -471,6 +508,39 @@ export const useStore = create<Store>((set, get) => ({
       g.clip.fadeIn = Math.min(g.clip.fadeIn, d);
       g.clip.fadeOut = Math.min(g.clip.fadeOut, d);
       if (!g.track.main && collides(g.track, g.clip.start, d, id)) resolveOverlaps(g.track, id);
+    });
+  },
+
+  saveTextPreset(clipId, name) {
+    const s = get();
+    const c = findClip(s.project, clipId)?.clip;
+    if (!c?.text) return;
+    const { content, ...style } = c.text;
+    const preset: TextPreset = { id: uid("p"), name: name.trim() || content.split("\n")[0].slice(0, 24) || "My style", style, sample: content || "Your text" };
+    const list = [preset, ...s.textPresets].slice(0, 60);
+    storeTextPresets(list);
+    set({ textPresets: list });
+    get().toast("info", `Saved style “${preset.name}”. Find it under Text in the library.`);
+  },
+
+  deleteTextPreset(id) {
+    const list = get().textPresets.filter((p) => p.id !== id);
+    storeTextPresets(list);
+    set({ textPresets: list });
+  },
+
+  renameTextPreset(id, name) {
+    const list = get().textPresets.map((p) => (p.id === id ? { ...p, name: name.trim() || p.name } : p));
+    storeTextPresets(list);
+    set({ textPresets: list });
+  },
+
+  applyTextPreset(id, clipIds) {
+    const preset = get().textPresets.find((p) => p.id === id);
+    if (!preset) return;
+    const ids = new Set(clipIds);
+    get().update((p) => {
+      for (const t of p.tracks) for (const c of t.clips) if (ids.has(c.id) && c.text) c.text = { ...c.text, ...preset.style };
     });
   },
 

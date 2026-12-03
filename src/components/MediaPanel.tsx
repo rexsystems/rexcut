@@ -271,32 +271,59 @@ function AudioRow({ m }: { m: Media }) {
   );
 }
 
+function sampleStyle(st: Partial<TextStyle>): CSSProperties {
+  return {
+    fontFamily: FONT_STACKS[st.font ?? "system-ui"],
+    fontWeight: st.bold ? 700 : 500,
+    fontStyle: st.italic ? "italic" : undefined,
+    color: st.color ?? "#fff",
+    background: st.background ?? "transparent",
+    padding: st.background ? "1px 6px" : undefined,
+    borderRadius: 3,
+    WebkitTextStroke: st.stroke ? `1px ${st.strokeColor}` : undefined,
+    paintOrder: "stroke fill",
+  };
+}
+
 function TextPresets() {
   const addText = useStore((s) => s.addText);
+  const mine = useStore((s) => s.textPresets);
+  const remove = useStore((s) => s.deleteTextPreset);
   return (
     <div className="lib-scroll">
       <PanelHead title="Text" />
       <p className="muted small lib-hint">Click a style to add it at the playhead. Change the words on the right.</p>
+
+      <h3 className="lib-sub">My styles</h3>
+      {mine.length === 0 ? (
+        <p className="muted small lib-hint my-styles-empty">
+          Style a text the way you like, then press <b>Save style</b> in its Text tab. Your styles show up here in every project.
+        </p>
+      ) : (
+        <ul className="text-presets">
+          {mine.map((p) => (
+            <li key={p.id} className="my-style">
+              <button className="text-preset" onClick={() => addText({ ...p.style, content: p.sample })} aria-label={`Add ${p.name} text`} title={`Add “${p.name}” at the playhead`}>
+                <span className="text-preset-sample">
+                  <span style={sampleStyle(p.style)}>{p.sample.split("\n")[0].slice(0, 18) || "Aa"}</span>
+                </span>
+                <span className="text-preset-name">{p.name}</span>
+              </button>
+              <button className="icon-btn small solid danger my-style-del" onClick={() => remove(p.id)} aria-label={`Delete style ${p.name}`} title="Delete this style">
+                <IconTrash />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3 className="lib-sub">Built in</h3>
       <ul className="text-presets">
         {TEXT_PRESETS.map((p) => (
           <li key={p.name}>
             <button className="text-preset" onClick={() => addText(p.style)} aria-label={`Add ${p.name} text`}>
               <span className="text-preset-sample">
-                <span
-                  style={{
-                    fontFamily: FONT_STACKS[p.style.font ?? "system-ui"],
-                    fontWeight: p.style.bold ? 700 : 500,
-                    fontStyle: p.style.italic ? "italic" : undefined,
-                    color: p.style.color ?? "#fff",
-                    background: p.style.background ?? "transparent",
-                    padding: p.style.background ? "1px 6px" : undefined,
-                    borderRadius: 3,
-                    WebkitTextStroke: p.style.stroke ? `1px ${p.style.strokeColor}` : undefined,
-                    paintOrder: "stroke fill",
-                  }}
-                >
-                  {p.style.content}
-                </span>
+                <span style={sampleStyle(p.style)}>{p.style.content}</span>
               </span>
               <span className="text-preset-name">{p.name}</span>
             </button>

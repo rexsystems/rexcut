@@ -186,9 +186,15 @@ export function startAutosave(): () => void {
     clearTimeout(timer);
     timer = setTimeout(() => void saveNow(), 1200);
   });
+  // Leaving the page (browser preview) flushes the last edit instead of waiting for the timer.
+  const flush = () => {
+    if (store().dirty && store().view === "editor") void saveNow();
+  };
+  window.addEventListener("pagehide", flush);
   return () => {
     clearTimeout(timer);
     unsub();
+    window.removeEventListener("pagehide", flush);
   };
 }
 
