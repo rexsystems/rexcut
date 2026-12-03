@@ -203,11 +203,10 @@ async fn probe(ff: &Ffmpeg, path: &Path) -> Result<Probed> {
         ),
         None => (0, 0, 0.0, String::new()),
     };
-    if let Some(v) = video {
-        if stream_rotation(v).rem_euclid(180) == 90 {
+    if let Some(v) = video
+        && stream_rotation(v).rem_euclid(180) == 90 {
             std::mem::swap(&mut width, &mut height);
         }
-    }
 
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let id = blake3::hash(path.to_string_lossy().as_bytes()).to_hex()[..16].to_string();
@@ -413,7 +412,7 @@ async fn thumbnails(ff: &Ffmpeg, src: &Path, dir: &Path, info: &MediaInfo) -> Re
             "-skip_frame".into(), "nokey".into(),
             "-i".into(), src.into(),
             "-an".into(), "-vf".into(), vf.into(),
-            "-fps_mode".into(), "vfr".into(),
+            ff.vfr_args()[0].into(), ff.vfr_args()[1].into(),
             "-frames:v".into(), "1".into(),
             "-q:v".into(), "5".into(),
             out.clone().into(),

@@ -118,7 +118,7 @@ pub fn list(server: &MediaServer) -> Vec<ProjectSummary> {
         }
     }
     let mut out: Vec<ProjectSummary> = paths.iter().filter_map(|p| summarize(p, server)).collect();
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|p| std::cmp::Reverse(p.modified));
     out
 }
 

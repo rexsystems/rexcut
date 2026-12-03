@@ -45,13 +45,12 @@ fn candidates(name: &str) -> Vec<PathBuf> {
     if let Ok(dir) = std::env::var("REXCUT_FFMPEG_DIR") {
         out.push(PathBuf::from(dir).join(&file));
     }
-    if let Ok(me) = std::env::current_exe() {
-        if let Some(dir) = me.parent() {
+    if let Ok(me) = std::env::current_exe()
+        && let Some(dir) = me.parent() {
             out.push(dir.join(&file));
             // Tauri sidecars are named with the target triple during development.
             out.push(dir.join(format!("{name}-{}{}", env!("TARGET_TRIPLE"), if cfg!(windows) { ".exe" } else { "" })));
         }
-    }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             out.push(dir.join(&file));
@@ -149,6 +148,11 @@ impl Ffmpeg {
         Ok(())
     }
 
+    /// Variable frame rate output: `-fps_mode` since FFmpeg 5.1, `-vsync` before (Ubuntu 22.04 still ships 4.4).
+    pub fn vfr_args(&self) -> [&'static str; 2] {
+        if self.major >= 5 { ["-fps_mode", "vfr"] } else { ["-vsync", "vfr"] }
+    }
+
     /// Flag that passes a filter graph from a file (needed for long timelines,
     /// since Windows caps command lines at 32k characters).
     pub fn filter_script_flag(&self) -> &'static str {
@@ -197,11 +201,10 @@ pub async fn run_with_progress(
         let Some(line) = line else { break };
         if let Some(v) = line.strip_prefix("speed=") {
             speed = v.trim().trim_end_matches('x').parse().unwrap_or(speed);
-        } else if let Some(v) = line.strip_prefix("out_time_us=") {
-            if let Ok(us) = v.trim().parse::<i64>() {
+        } else if let Some(v) = line.strip_prefix("out_time_us=")
+            && let Ok(us) = v.trim().parse::<i64>() {
                 on_progress(us.max(0) as f64 / 1_000_000.0, speed);
             }
-        }
     }
 
     let status = child.wait().await?;
