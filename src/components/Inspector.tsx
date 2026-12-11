@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "../store";
 import type { Clip, KeyProp, Media, Project, TextStyle, TransitionKind } from "../types";
-import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip, maxDuration } from "../lib/timeline";
+import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip } from "../lib/timeline";
 import { EASES, KEY_PROPS, KEY_SNAP, animated, clearKeys, keyIndex, keyTimes, keysOf, setPropAt, toggleKey } from "../lib/keyframes";
 import { formatTime } from "../lib/time";
 import { FONT_LABELS } from "../engine/draw";
@@ -39,11 +39,22 @@ export function Inspector() {
     };
     // Clicking a transition on the timeline opens its settings.
     const transition = () => setTab("transition");
+    // Double-clicking a clip on the timeline points at its settings here.
+    const focus = () => {
+      const el = document.querySelector<HTMLElement>(".panel.inspector");
+      if (!el) return;
+      el.classList.remove("flash");
+      void el.offsetWidth;
+      el.classList.add("flash");
+      el.querySelector<HTMLElement>("[role=tab][aria-selected=true], button, input")?.focus({ preventScroll: true });
+    };
     window.addEventListener("rexcut:edit-text", edit);
     window.addEventListener("rexcut:edit-transition", transition);
+    window.addEventListener("rexcut:focus-inspector", focus);
     return () => {
       window.removeEventListener("rexcut:edit-text", edit);
       window.removeEventListener("rexcut:edit-transition", transition);
+      window.removeEventListener("rexcut:focus-inspector", focus);
     };
   }, []);
 
@@ -54,7 +65,7 @@ export function Inspector() {
       ) : selection.length > 1 ? (
         <div className="panel-body">
           <h2 className="panel-title">{selection.length} clips selected</h2>
-          <p className="muted">Split, copy, duplicate or delete them together from the timeline toolbar or with a right-click. Pick a filter for all of them in Filters on the left.</p>
+          <p className="muted">Move them together by dragging any of them. Split, copy, link, change speed or colour, or delete them together with a right-click on the timeline. Pick a filter for all of them in Filters on the left.</p>
         </div>
       ) : (
         <ProjectInspector />
@@ -471,15 +482,9 @@ function AudioTab({ clip }: { clip: Clip }) {
 
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 3, 5];
 
-function SpeedTab({ clip, media }: { clip: Clip; media?: Media }) {
-  const set = useClipUpdate(clip.id);
-  const setSpeed = (v: number) =>
-    set((c) => {
-      // Keep the same source range; the clip gets shorter or longer on the timeline.
-      const src = c.duration * c.speed;
-      c.speed = v;
-      c.duration = Math.min(src / v, maxDuration(c, media));
-    });
+function SpeedTab({ clip }: { clip: Clip; media?: Media }) {
+  // Keeps the same footage; the clip gets shorter or longer on the timeline and its keyframes stretch with it.
+  const setSpeed = (v: number) => useStore.getState().setSpeed([clip.id], v);
   return (
     <Section title="Speed">
       <div className="chips" role="group" aria-label="Speed presets">

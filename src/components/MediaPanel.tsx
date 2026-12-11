@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "../store";
+import { MEDIA_MIME, setMediaDrag } from "../lib/dnd";
 import { pickAndImport, relinkMedia } from "../lib/actions";
 import { formatBytes, formatDuration } from "../lib/time";
 import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
@@ -168,9 +169,12 @@ function useMediaCard(m: Media) {
   const dragProps = {
     draggable: ready,
     onDragStart: (e: React.DragEvent) => {
-      e.dataTransfer.setData("application/x-rexcut-media", m.id);
+      e.dataTransfer.setData(MEDIA_MIME, m.id);
       e.dataTransfer.effectAllowed = "copy";
+      // The timeline reads this while dragging to draw a ghost the length of the clip.
+      setMediaDrag(m.id);
     },
+    onDragEnd: () => setMediaDrag(null),
   };
   return { add, remove, used, ready, dragProps };
 }

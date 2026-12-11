@@ -126,6 +126,10 @@ export interface Clip {
   transition?: Transition;
   /** Animated properties. A property with keyframes ignores its plain value above. */
   keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
+  /** Clips that share a link id (a video and its detached sound) are selected, moved, trimmed and split together. */
+  linkId?: string;
+  /** Label colour shown on the timeline. */
+  color?: string;
 }
 
 export interface Track {
@@ -137,7 +141,31 @@ export interface Track {
   captions?: boolean;
   muted: boolean;
   hidden: boolean;
+  /** A locked track can't be selected or changed on the timeline. */
+  locked?: boolean;
+  /** When any audio track is soloed, only soloed tracks are heard. */
+  solo?: boolean;
+  /** Name the user gave the track. */
+  name?: string;
+  /** Height of the row in the timeline, px. */
+  height?: number;
+  /** Made by the user with Add track: kept even while empty. */
+  keep?: boolean;
   clips: Clip[];
+}
+
+export interface Marker {
+  id: string;
+  /** Timeline time, seconds. */
+  t: number;
+  label: string;
+  color: string;
+}
+
+/** The in and out points of the timeline, used to play a part on a loop and to export just that part. */
+export interface Range {
+  start: number;
+  end: number;
 }
 
 export interface Project {
@@ -148,6 +176,8 @@ export interface Project {
   background: string;
   /** Top to bottom as shown in the timeline; earlier visual tracks draw on top. */
   tracks: Track[];
+  markers?: Marker[];
+  range?: Range | null;
 }
 
 export interface SavedProject {

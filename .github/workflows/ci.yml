@@ -45,6 +45,8 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Editing tests
+        run: pnpm test
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test

@@ -13,8 +13,11 @@ function mediaFiles(paths: string[]) {
   });
 }
 
-/** Imports files into the library. With `toTimeline`, they are also placed on the timeline in order. */
-export async function importPaths(paths: string[], opts?: { toTimeline?: boolean }): Promise<Media[]> {
+/**
+ * Imports files into the library. With `toTimeline`, they are also placed on the timeline in order;
+ * with `at`, they are placed one after another from that time, on that track when they fit it.
+ */
+export async function importPaths(paths: string[], opts?: { toTimeline?: boolean; at?: { trackId: string | null; start: number } }): Promise<Media[]> {
   const files = mediaFiles(paths);
   if (files.length === 0) {
     if (paths.length) store().toast("error", "None of those files look like video, audio or images.");
@@ -25,7 +28,8 @@ export async function importPaths(paths: string[], opts?: { toTimeline?: boolean
     const res = await api.importMedia(files);
     store().addMedia(res.media);
     for (const e of res.errors) store().toast("error", `Could not import ${e}`);
-    if (opts?.toTimeline) store().appendMedia(res.media.map((m) => m.id));
+    if (opts?.at) store().placeMedia(res.media.map((m) => m.id), opts.at);
+    else if (opts?.toTimeline) store().appendMedia(res.media.map((m) => m.id));
     else if (res.media.length) store().toast("info", res.media.length === 1 ? `Imported ${res.media[0].name}` : `Imported ${res.media.length} files`);
     return res.media;
   } catch (e) {

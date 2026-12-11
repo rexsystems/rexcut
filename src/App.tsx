@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useStore } from "./store";
+import { TOOLS, useStore } from "./store";
 import { api, isDesktop, onMediaUpdate } from "./api";
 import { importPaths, openProjectFile, pickAndImport, quickStart, saveNow, startAutosave } from "./lib/actions";
 import { TopBar } from "./components/TopBar";
 import { MediaPanel } from "./components/MediaPanel";
 import { Preview } from "./components/Preview";
 import { Inspector } from "./components/Inspector";
-import { Timeline } from "./components/Timeline";
+import { Timeline, laneAt, timeAtX } from "./components/Timeline";
+import { Tooltips } from "./components/Tooltip";
 import { ExportDialog } from "./components/ExportDialog";
 import { IconClose } from "./components/Icons";
 import { Home } from "./components/Home";
@@ -26,6 +27,7 @@ export function App() {
     <>
       {view === "home" ? <HomeShell /> : <Editor />}
       <Toasts />
+      <Tooltips />
       <EditorTour />
       <ShortcutsDialog />
       {dropping && view === "editor" && (
@@ -185,19 +187,34 @@ function useDesktopIntegration(setDropping: (v: boolean) => void) {
     const unsubs = [
       onMediaUpdate((p) => useStore.getState().patchMedia(p)),
       getCurrentWebview().onDragDropEvent((e) => {
-        if (e.payload.type === "enter" || e.payload.type === "over") setDropping(true);
-        else if (e.payload.type === "leave") setDropping(false);
-        else if (e.payload.type === "drop") {
+        const st = useStore.getState();
+        const k = window.devicePixelRatio || 1;
+        const pos = "position" in e.payload ? { x: e.payload.position.x / k, y: e.payload.position.y / k } : null;
+        // Over the timeline, a line shows where the files will land.
+        const overTimeline = !!pos && st.view === "editor" && !!document.elementFromPoint(pos.x, pos.y)?.closest(".timeline");
+        if (e.payload.type === "enter" || e.payload.type === "over") {
+          setDropping(!overTimeline);
+          if (overTimeline && pos) {
+            const lane = laneAt(pos.x, pos.y);
+            const count = e.payload.type === "enter" ? e.payload.paths.length : (st.osDrop?.count ?? 1);
+            st.set({ osDrop: { trackId: lane?.dataset.trackId ?? null, t: timeAtX(pos.x), count } });
+          } else if (st.osDrop) st.set({ osDrop: null });
+        } else if (e.payload.type === "leave") {
           setDropping(false);
+          st.set({ osDrop: null });
+        } else if (e.payload.type === "drop") {
+          setDropping(false);
+          st.set({ osDrop: null });
           const paths = e.payload.paths;
-          if (useStore.getState().view === "home") {
+          if (st.view === "home") {
             void quickStart(paths);
             return;
           }
-          // Files dropped straight onto the timeline also go onto it, in order.
-          const k = window.devicePixelRatio || 1;
-          const at = document.elementFromPoint(e.payload.position.x / k, e.payload.position.y / k);
-          void importPaths(paths, { toTimeline: !!at?.closest(".timeline") });
+          // Files dropped onto the timeline land where they were dropped, in order.
+          if (overTimeline && pos) {
+            const lane = laneAt(pos.x, pos.y);
+            void importPaths(paths, { at: { trackId: lane?.dataset.locked ? null : (lane?.dataset.trackId ?? null), start: timeAtX(pos.x) } });
+          } else void importPaths(paths);
         }
       }),
       getCurrentWindow().onCloseRequested(async () => {
@@ -254,6 +271,8 @@ function useShortcuts() {
         return;
       }
 
+      const code = e.code;
+      const frame = 1 / s.project.fps;
       if (mod && key === "z") {
         e.preventDefault();
         if (e.shiftKey) s.redo();
@@ -277,44 +296,83 @@ function useShortcuts() {
       } else if (mod && key === "b") {
         e.preventDefault();
         s.splitAtPlayhead();
+      } else if (mod && key === "l") {
+        e.preventDefault();
+        const linked = s.selection.some((id) => s.project.tracks.some((t) => t.clips.some((c) => c.id === id && c.linkId)));
+        if (linked) s.unlinkSelected();
+        else s.linkSelected();
       } else if (mod && key === "a") {
         e.preventDefault();
-        s.select(s.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+        s.select(s.project.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id)));
       } else if (mod) {
         return;
+      } else if (e.altKey) {
+        // Alt combos: read the physical key, because Alt changes e.key on macOS.
+        if (code === "KeyX") {
+          e.preventDefault();
+          s.clearRange();
+        } else if (code === "KeyM") {
+          e.preventDefault();
+          s.jumpMarker(-1);
+        } else if (code === "ArrowLeft" || code === "ArrowRight") {
+          e.preventDefault();
+          s.nudgeSelected((code === "ArrowLeft" ? -1 : 1) * frame * (e.shiftKey ? 10 : 1));
+        }
       } else if (key === " " && !target.closest("[role=menu], [role=tablist], .seg, .chips")) {
         // Space is play/pause everywhere, as in every editor: a focused toolbar button must not swallow it.
         e.preventDefault();
-        s.setPlaying(!s.playing);
+        if (s.playing) s.setPlaying(false);
+        else s.setPlaying(true);
+      } else if (key === "j" || key === "k" || key === "l") {
+        e.preventDefault();
+        s.shuttle(key === "j" ? -1 : key === "l" ? 1 : 0);
       } else if (key === "arrowup" || key === "arrowdown") {
         if (target.closest(".splitter")) return;
         e.preventDefault();
         s.setPlaying(false);
-        // Jump to the previous / next cut: any clip edge on any track.
-        const edges = [...new Set(s.project.tracks.flatMap((t) => t.clips.flatMap((c) => [c.start, clipEnd(c)])))].sort((a, b) => a - b);
+        // Jump to the previous / next cut: any clip edge on any track, or a marker.
+        const edges = [...new Set([...s.project.tracks.flatMap((t) => t.clips.flatMap((c) => [c.start, clipEnd(c)])), ...(s.project.markers ?? []).map((m) => m.t)])].sort((a, b) => a - b);
         const next = key === "arrowdown" ? edges.find((x) => x > s.time + 1e-3) : [...edges].reverse().find((x) => x < s.time - 1e-3);
         s.setTime(next ?? (key === "arrowdown" ? Infinity : 0));
       } else if (key === "s") {
-        s.splitAtPlayhead();
+        if (e.shiftKey) s.splitAll();
+        else s.splitAtPlayhead();
       } else if (key === "q") {
         s.trimToPlayhead("start");
       } else if (key === "w") {
         s.trimToPlayhead("end");
+      } else if (key === "i") {
+        s.markRange("start");
+      } else if (key === "o") {
+        s.markRange("end");
+      } else if (key === "x") {
+        s.markSelection();
+      } else if (key === "m") {
+        if (e.shiftKey) s.jumpMarker(1);
+        else s.addMarker();
+      } else if (key === "z") {
+        window.dispatchEvent(new Event("rexcut:zoom-selection"));
+      } else if (key === "\\") {
+        window.dispatchEvent(new Event("rexcut:zoom-fit"));
+      } else if (!e.shiftKey && TOOLS.some((t) => t.key.toLowerCase() === key)) {
+        s.setTool(TOOLS.find((t) => t.key.toLowerCase() === key)!.id);
       } else if (key === "delete" || key === "backspace") {
         e.preventDefault();
-        s.deleteSelected();
+        if (e.shiftKey) s.rippleDeleteSelected();
+        else s.deleteSelected();
       } else if (key === "arrowleft" || key === "arrowright") {
         if (target.closest(".splitter")) return;
         e.preventDefault();
         s.setPlaying(false);
-        const d = e.shiftKey ? 1 : 1 / s.project.fps;
+        const d = e.shiftKey ? 1 : frame;
         s.setTime(s.time + (key === "arrowleft" ? -d : d));
       } else if (key === "home") {
-        s.setTime(0);
+        s.setTime(s.project.range && s.time > s.project.range.start + 1e-3 ? s.project.range.start : 0);
       } else if (key === "end") {
-        s.setTime(Infinity);
+        s.setTime(s.project.range && s.time < s.project.range.end - 1e-3 ? s.project.range.end : Infinity);
       } else if (key === "escape") {
-        s.select([]);
+        if (s.tool !== "select") s.setTool("select");
+        else s.select([]);
       } else if (key === "=" || key === "+") {
         s.setZoom(s.zoom * 1.4);
       } else if (key === "-") {

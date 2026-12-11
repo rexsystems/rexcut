@@ -1,6 +1,7 @@
 import { useStore } from "../store";
-import type { Clip, Media, Project, Track } from "../types";
+import type { Clip, Media, Project } from "../types";
 import { clipEnd, clipHandles, cutBefore, cutProgress, fadeAt, projectDuration, type Cut } from "../lib/timeline";
+import { audible } from "../lib/edit";
 import { drawMedia, drawText } from "./draw";
 import { animated } from "../lib/keyframes";
 import { popAlpha, popScale, stateAt } from "../lib/textAnim";
@@ -33,6 +34,7 @@ export class PreviewEngine {
   private audio: AudioContext | null = null;
   private unsub: () => void;
   private lastPublish = 0;
+  private rate = 1;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false })!;
@@ -44,8 +46,15 @@ export class PreviewEngine {
 
     this.unsub = useStore.subscribe((s, prev) => {
       if (s.playing !== prev.playing) {
+        this.rate = s.rate;
         if (s.playing) this.startClock(s.time);
         else this.pauseAll();
+      } else if (s.playing && s.rate !== prev.rate) {
+        // J/K/L changed speed mid-play: carry on from where the playhead is now.
+        const t = this.now();
+        this.rate = s.rate;
+        this.clockStart = t;
+        this.clockWall = performance.now();
       }
       if (s.project !== prev.project || s.media !== prev.media || (!s.playing && s.time !== prev.time)) this.dirty = true;
     });
@@ -71,8 +80,11 @@ export class PreviewEngine {
   }
 
   private startClock(t: number) {
-    const total = projectDuration(useStore.getState().project);
-    if (t >= total - 0.01) t = 0;
+    const s = useStore.getState();
+    const total = projectDuration(s.project);
+    const range = s.loop ? s.project.range : null;
+    if (range && (t < range.start || t >= range.end - 0.01)) t = range.start;
+    else if (this.rate > 0 && t >= total - 0.01) t = 0;
     this.clockStart = t;
     this.clockWall = performance.now();
     void this.audio?.resume();
@@ -80,7 +92,7 @@ export class PreviewEngine {
   }
 
   private now(): number {
-    return this.clockStart + (performance.now() - this.clockWall) / 1000;
+    return this.clockStart + ((performance.now() - this.clockWall) / 1000) * this.rate;
   }
 
   private pauseAll() {
@@ -95,9 +107,19 @@ export class PreviewEngine {
     if (s.playing) {
       t = this.now();
       const total = projectDuration(s.project);
-      if (t >= total) {
+      const range = s.loop ? s.project.range : null;
+      if (range && this.rate > 0 && t >= range.end) {
+        // Loop the in–out range.
+        t = range.start;
+        this.clockStart = t;
+        this.clockWall = performance.now();
+        useStore.setState({ time: t });
+      } else if (t >= total) {
         t = total;
-        useStore.setState({ playing: false, time: total });
+        useStore.setState({ playing: false, time: total, rate: 1 });
+      } else if (t <= 0 && this.rate < 0) {
+        t = 0;
+        useStore.setState({ playing: false, time: 0, rate: 1 });
       } else if (performance.now() - this.lastPublish > 30) {
         // ~30 updates/s is plenty for the playhead and keeps React work low.
         this.lastPublish = performance.now();
@@ -108,7 +130,8 @@ export class PreviewEngine {
     // Parked at the very end, show the last frame instead of an empty canvas.
     const total = projectDuration(s.project);
     const shown = !s.playing && total > 0 && t >= total ? Math.max(0, total - 0.5 / s.project.fps) : t;
-    this.sync(s.project, s.media, shown, s.playing);
+    // Backwards play has no decoder support, so it shows frames the way scrubbing does.
+    this.sync(s.project, s.media, shown, s.playing && this.rate > 0);
     if (this.dirty) {
       this.dirty = false;
       this.draw(s.project, s.media, shown);
@@ -180,7 +203,7 @@ export class PreviewEngine {
         const slot = this.slotFor(clip, m);
         if (!slot) return;
         live.add(clip.id);
-        this.syncSlot(slot, clip, track, t, active, playing, m.duration);
+        this.syncSlot(slot, clip, t, active, playing, m.duration, !audible(p, track));
       });
     }
     for (const [id, slot] of this.slots) {
@@ -196,7 +219,7 @@ export class PreviewEngine {
     }
   }
 
-  private syncSlot(slot: Slot, clip: Clip, track: Track, t: number, active: boolean, playing: boolean, mediaDuration: number) {
+  private syncSlot(slot: Slot, clip: Clip, t: number, active: boolean, playing: boolean, mediaDuration: number, silent: boolean) {
     const el = slot.el;
     const raw = active ? clip.inPoint + (t - clip.start) * clip.speed : clip.inPoint;
     // Inside a transition handle there may be no footage left: hold the first or last frame, like the export.
@@ -205,16 +228,17 @@ export class PreviewEngine {
     const holding = target !== raw;
     // The handles are picture only; the sound still cuts where the clip does.
     const inside = t >= clip.start && t < clipEnd(clip);
-    const muted = track.muted || !inside;
+    const muted = silent || !inside;
     if (el.readyState === 0) return;
 
     if (playing && active && !holding) {
-      if (Math.abs(el.playbackRate - clip.speed) > 1e-3) el.playbackRate = Math.min(16, Math.max(0.0625, clip.speed));
+      const rate = Math.min(16, Math.max(0.0625, clip.speed * this.rate));
+      if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate;
       this.setVolume(slot, muted ? 0 : clip.volume * fadeAt(clip, t));
       if (el.paused) {
         el.currentTime = target;
         void el.play().catch(() => {});
-      } else if (Math.abs(el.currentTime - target) > DRIFT * Math.max(1, clip.speed)) {
+      } else if (Math.abs(el.currentTime - target) > DRIFT * Math.max(1, clip.speed * this.rate)) {
         el.currentTime = target;
       }
     } else {

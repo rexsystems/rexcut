@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { api, onExportProgress, type ExportProgress } from "../api";
 import { CODECS, buildExportRequest, type Codec, type Quality } from "../engine/export";
 import { projectDuration } from "../lib/timeline";
+import { cropProject } from "../lib/edit";
 import { formatDuration } from "../lib/time";
 import { Toggle } from "./Controls";
 import { IconCheck, IconClose, IconFolder } from "./Icons";
@@ -42,13 +43,16 @@ function ExportDialogInner() {
   const [codec, setCodec] = useState<Codec>("h264");
   const [quality, setQuality] = useState<Quality>("high");
   const [hardware, setHardware] = useState(false);
+  const [onlyRange, setOnlyRange] = useState(() => !!project.range);
   const [hw, setHw] = useState<string[] | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "setup" });
   const dialogRef = useRef<HTMLDialogElement>(null);
   const started = useRef(0);
 
   const [w, h] = outputSize(project.width, project.height, res);
-  const duration = projectDuration(project);
+  const range = project.range;
+  const useRange = onlyRange && !!range;
+  const duration = useRange ? range!.end - range!.start : projectDuration(project);
   const codecInfo = CODECS.find((c) => c.id === codec)!;
   const hwForCodec = (hw ?? []).filter((e) => e.startsWith(codec === "hevc" ? "hevc_" : codec === "av1" ? "av1_" : "h264_"));
   const hwPossible = codec !== "vp9" && codec !== "prores" && hwForCodec.length > 0;
@@ -73,7 +77,7 @@ function ExportDialogInner() {
     setPhase({ kind: "running", p: { progress: 0, speed: 0 } });
     started.current = performance.now();
     try {
-      const req = await buildExportRequest(project, media, { output, width: w, height: h, fps, codec, quality, hardware: hardware && hwPossible, audioBitrate: 192 });
+      const req = await buildExportRequest(useRange ? cropProject(project, range!.start, range!.end) : project, media, { output, width: w, height: h, fps, codec, quality, hardware: hardware && hwPossible, audioBitrate: 192 });
       await api.exportVideo(req);
       setPhase({ kind: "done", path: output, seconds: (performance.now() - started.current) / 1000 });
     } catch (e) {
@@ -158,6 +162,12 @@ function ExportDialogInner() {
             </div>
           </div>
 
+          {range && (
+            <div className="hw-row">
+              <Toggle label="Export only the in–out range" checked={onlyRange} onChange={setOnlyRange} />
+              <small className="muted">{formatDuration(range.end - range.start)} marked on the timeline. Turn this off to export everything.</small>
+            </div>
+          )}
           <div className="hw-row">
             <Toggle label="Use GPU encoder" checked={hardware && hwPossible} onChange={setHardware} />
             <small className="muted">

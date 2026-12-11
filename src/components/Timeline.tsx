@@ -1,20 +1,68 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "../store";
-import type { Clip, Media, Project, Track } from "../types";
-import { MIN_CLIP, TRANSITIONS, clipEnd, collides, cutBefore, findClip, maxDuration, newTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
-import { clamp } from "../lib/time";
-import { keyTimes, shiftKeys, shiftedKeys } from "../lib/keyframes";
-import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconTrimEnd, IconTransition, IconTrimStart, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TOOLS, useStore, type Tool } from "../store";
+import type { Clip, Marker, Media, Project, Track } from "../types";
+import { TRANSITIONS, clipEnd, cutBefore, findClip, newTrack, packTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
+import { clamp, formatTime, uid } from "../lib/time";
+import { keyTimes } from "../lib/keyframes";
+import * as edit from "../lib/edit";
+import { MEDIA_MIME, mediaDrag } from "../lib/dnd";
+import { pickAndImport } from "../lib/actions";
+import {
+  IconEye,
+  IconEyeOff,
+  IconFilm,
+  IconFit,
+  IconGap,
+  IconGrip,
+  IconHeadphones,
+  IconImport,
+  IconLink,
+  IconLock,
+  IconLoop,
+  IconMagnet,
+  IconMarker,
+  IconMusic,
+  IconMute,
+  IconOverwrite,
+  IconPlus,
+  IconPointer,
+  IconRazor,
+  IconRipple,
+  IconRoll,
+  IconSlide,
+  IconSlip,
+  IconSplit,
+  IconText,
+  IconTransition,
+  IconTrash,
+  IconTrimEnd,
+  IconTrimStart,
+  IconUnlink,
+  IconUnlock,
+  IconVolume,
+  IconZoomIn,
+  IconZoomOut,
+} from "./Icons";
 
-const HEAD_W = 132;
-const RULER_H = 28;
-const SNAP_PX = 8;
+export const HEAD_W = 176;
+const RULER_H = 30;
+const SNAP_PX = 9;
 
-function trackHeight(t: Track) {
-  if (t.main) return 64;
-  if (t.kind === "visual") return 50;
-  if (t.kind === "audio") return 44;
-  return 34;
+const TOOL_ICONS: Record<Tool, () => React.JSX.Element> = {
+  select: IconPointer,
+  razor: IconRazor,
+  ripple: IconRipple,
+  roll: IconRoll,
+  slip: IconSlip,
+  slide: IconSlide,
+};
+
+export function trackHeight(t: Track) {
+  if (t.height) return t.height;
+  if (t.main) return 68;
+  if (t.kind === "visual") return 54;
+  if (t.kind === "audio") return 48;
+  return 36;
 }
 
 interface Viewport {
@@ -22,17 +70,123 @@ interface Viewport {
   width: number;
 }
 
+/** The scrolling area, shared with drags so they can scroll the view when the pointer nears an edge. */
+let scroller: HTMLDivElement | null = null;
+
+/** Timeline time under a screen x position. */
+export function timeAtX(clientX: number): number {
+  const ruler = document.querySelector(".timeline .ruler");
+  const z = useStore.getState().zoom;
+  return ruler ? Math.max(0, (clientX - ruler.getBoundingClientRect().left) / z) : 0;
+}
+
+/** The track lane (or the new-track zone) under a screen point, if any. */
+export function laneAt(x: number, y: number): HTMLElement | undefined {
+  return document.elementsFromPoint(x, y).find((n) => (n as HTMLElement).dataset?.trackId || (n as HTMLElement).dataset?.newTrack) as HTMLElement | undefined;
+}
+
+const fmtDelta = (dt: number, fps: number) => `${dt < 0 ? "−" : "+"}${formatTime(Math.abs(dt), fps)}`;
+
+function tip(ev: PointerEvent | null, text: string | null) {
+  if (!ev || text === null) {
+    if (useStore.getState().dragTip) useStore.setState({ dragTip: null });
+    return;
+  }
+  useStore.setState({ dragTip: { x: ev.clientX, y: ev.clientY, text } });
+}
+
+/**
+ * Follows a pointer drag on the window. dx includes how far the view scrolled meanwhile,
+ * and holding the pointer near the left or right edge scrolls the timeline.
+ */
+function dragSession(
+  e: { clientX: number; clientY: number },
+  opts: { threshold?: number; cursor?: string; onStart?: () => void; onMove: (ev: PointerEvent, dx: number, dy: number) => void; onEnd?: (moved: boolean, ev: PointerEvent) => void },
+) {
+  const sx = e.clientX;
+  const sy = e.clientY;
+  const el = scroller;
+  const sl0 = el?.scrollLeft ?? 0;
+  const th = opts.threshold ?? 3;
+  let started = false;
+  let last: PointerEvent | null = null;
+  let raf = 0;
+  const run = (ev: PointerEvent) => {
+    const dx = ev.clientX - sx + ((el?.scrollLeft ?? 0) - sl0);
+    const dy = ev.clientY - sy;
+    if (!started) {
+      if (Math.abs(ev.clientX - sx) < th && Math.abs(dy) < th) return;
+      started = true;
+      opts.onStart?.();
+      document.body.classList.add("drag-active");
+      if (opts.cursor) document.body.classList.add(opts.cursor);
+    }
+    opts.onMove(ev, dx, dy);
+  };
+  const tick = () => {
+    raf = 0;
+    if (!last || !started || !el) return;
+    const r = el.getBoundingClientRect();
+    const lo = r.left + HEAD_W + 28;
+    const hi = r.right - 28;
+    const v = last.clientX < lo ? last.clientX - lo : last.clientX > hi ? last.clientX - hi : 0;
+    if (!v) return;
+    const before = el.scrollLeft;
+    el.scrollLeft += clamp(v * 0.6, -36, 36);
+    if (el.scrollLeft !== before) run(last);
+    raf = requestAnimationFrame(tick);
+  };
+  const move = (ev: PointerEvent) => {
+    last = ev;
+    run(ev);
+    if (!raf) raf = requestAnimationFrame(tick);
+  };
+  const up = (ev: PointerEvent) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    cancelAnimationFrame(raf);
+    document.body.classList.remove("drag-active");
+    if (opts.cursor) document.body.classList.remove(opts.cursor);
+    tip(null, null);
+    opts.onEnd?.(started, ev);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+/** Moves `dt` so the nearest of `edges` lands on a snap point. Returns the new dt and where it snapped. */
+function snapEdges(edges: number[], dt: number, pts: number[], tol: number): { dt: number; at: number | null } {
+  if (!tol) return { dt, at: null };
+  let best: { dt: number; at: number; d: number } | null = null;
+  for (const e of edges) {
+    const n = edit.nearest(e + dt, pts, tol);
+    if (n === null) continue;
+    const d = Math.abs(n - (e + dt));
+    if (!best || d < best.d) best = { dt: n - e, at: n, d };
+  }
+  return best ? { dt: best.dt, at: best.at } : { dt, at: null };
+}
+
+const setSnapAt = (v: number | null) => {
+  if (useStore.getState().snapAt !== v) useStore.setState({ snapAt: v });
+};
+
+/* ================================================================== root */
+
 export function Timeline() {
   const project = useStore((s) => s.project);
   const zoom = useStore((s) => s.zoom);
+  const tool = useStore((s) => s.tool);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState<Viewport>({ left: 0, width: 1000 });
-  const [snap, setSnap] = useState(true);
   const duration = projectDuration(project);
-  const contentW = Math.max(vp.width, (duration + 20) * zoom + HEAD_W);
+  const contentW = Math.max(vp.width + HEAD_W, (duration + 30) * zoom + HEAD_W);
 
   useLayoutEffect(() => {
     const el = scrollRef.current!;
+    scroller = el;
     let raf = 0;
     const read = () => {
       cancelAnimationFrame(raf);
@@ -45,20 +199,26 @@ export function Timeline() {
     return () => {
       el.removeEventListener("scroll", read);
       ro.disconnect();
+      if (scroller === el) scroller = null;
     };
   }, []);
 
-  // Ctrl/Cmd + wheel zooms around the pointer; plain wheel scrolls vertically, Shift+wheel horizontally.
+  // Ctrl/Cmd + wheel (and trackpad pinch) zooms around the pointer; Alt + wheel scrolls sideways.
   useEffect(() => {
     const el = scrollRef.current!;
     const onWheel = (e: WheelEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY || e.deltaX;
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       const s = useStore.getState();
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left - HEAD_W;
       const t = (el.scrollLeft + x) / s.zoom;
-      const z = clamp(s.zoom * Math.exp(-e.deltaY * 0.002), 2, 600);
+      const z = clamp(s.zoom * Math.exp(-e.deltaY * 0.0025), 2, 600);
       s.setZoom(z);
       requestAnimationFrame(() => (el.scrollLeft = t * z - x));
     };
@@ -66,16 +226,18 @@ export function Timeline() {
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
 
-  // Keep the playhead visible while playing.
+  // Keep the playhead visible while playing, and when a shortcut jumps it out of view.
   useEffect(
     () =>
       useStore.subscribe((s, prev) => {
-        if (!s.playing || s.time === prev.time) return;
+        if (s.time === prev.time) return;
         const el = scrollRef.current;
-        if (!el) return;
+        if (!el || document.body.classList.contains("drag-active")) return;
         const x = s.time * s.zoom;
         const w = el.clientWidth - HEAD_W;
-        if (x > el.scrollLeft + w - 40 || x < el.scrollLeft) el.scrollLeft = x - 40;
+        if (s.playing) {
+          if (x > el.scrollLeft + w - 40 || x < el.scrollLeft) el.scrollLeft = s.rate < 0 ? x - w + 40 : x - 40;
+        } else if (Math.abs(s.time - prev.time) > 0.5 && (x > el.scrollLeft + w || x < el.scrollLeft)) el.scrollLeft = x - w / 2;
       }),
     [],
   );
@@ -85,86 +247,163 @@ export function Timeline() {
     () =>
       useStore.subscribe((s, prev) => {
         if (s.project === prev.project || prev.view !== "editor") return;
-        const before = projectDuration(prev.project);
-        const after = projectDuration(s.project);
         const el = scrollRef.current;
-        if (before > 0 || after <= 0 || !el) return;
-        const w = el.clientWidth - HEAD_W - 60;
-        s.setZoom(clamp(w / after, 2, 120));
+        if (projectDuration(prev.project) > 0 || !el) return;
+        const after = projectDuration(s.project);
+        if (after <= 0) return;
+        s.setZoom(clamp((el.clientWidth - HEAD_W - 60) / after, 2, 120));
         el.scrollLeft = 0;
       }),
     [],
   );
 
-  const fit = () => {
-    const d = projectDuration(useStore.getState().project);
-    if (d > 0) {
-      useStore.getState().setZoom((vp.width - 60) / d);
-      scrollRef.current!.scrollLeft = 0;
-    }
-  };
+  // Zoom-to-fit and zoom-to-selection requests from shortcuts.
+  useEffect(() => {
+    const fitAll = () => zoomTo(0, projectDuration(useStore.getState().project));
+    const fitSel = () => {
+      const s = useStore.getState();
+      const span = edit.spanOf(s.project, s.selection) ?? s.project.range;
+      if (span) zoomTo(span.start, span.end);
+      else fitAll();
+    };
+    window.addEventListener("rexcut:zoom-fit", fitAll);
+    window.addEventListener("rexcut:zoom-selection", fitSel);
+    return () => {
+      window.removeEventListener("rexcut:zoom-fit", fitAll);
+      window.removeEventListener("rexcut:zoom-selection", fitSel);
+    };
+  }, []);
 
   return (
-    <section className="timeline" aria-label="Timeline">
-      <TimelineToolbar snap={snap} setSnap={setSnap} fit={fit} />
+    <section className={`timeline tool-${tool}`} aria-label="Timeline">
+      <TimelineToolbar />
       <div className="timeline-scroll" ref={scrollRef}>
         <div className="timeline-content" style={{ width: contentW }}>
           <Ruler zoom={zoom} vp={vp} />
+          <RangeOverlay zoom={zoom} />
+          <MarkerLines zoom={zoom} />
           <NewTrackZone />
-          {project.tracks.map((t, i) => (
-            <TrackRow key={t.id} track={t} index={i} project={project} zoom={zoom} vp={vp} snap={snap} />
+          {project.tracks.map((t) => (
+            <TrackRow key={t.id} track={t} project={project} zoom={zoom} vp={vp} />
           ))}
           <TimelineEmpty />
           <div className="timeline-pad" />
+          <OsDropGuide zoom={zoom} />
           <SnapLine zoom={zoom} />
           <Playhead zoom={zoom} />
+          <div className="marquee" aria-hidden="true" />
         </div>
       </div>
+      <DragTipView />
     </section>
   );
 }
 
-function TimelineToolbar({ snap, setSnap, fit }: { snap: boolean; setSnap: (v: boolean) => void; fit: () => void }) {
-  const selection = useStore((s) => s.selection.length);
+function zoomTo(a: number, b: number) {
+  const el = scroller;
+  if (!el || b <= a) return;
+  const z = clamp((el.clientWidth - HEAD_W - 60) / (b - a), 2, 600);
+  useStore.getState().setZoom(z);
+  requestAnimationFrame(() => (el.scrollLeft = Math.max(0, a * z - 30)));
+}
+
+/* ================================================================== toolbar */
+
+function ToolButton({ id }: { id: Tool }) {
+  const tool = useStore((s) => s.tool);
+  const info = TOOLS.find((t) => t.id === id)!;
+  const Icon = TOOL_ICONS[id];
+  return (
+    <button className="tl-tool" aria-pressed={tool === id} onClick={() => useStore.getState().setTool(id)} data-tip={`${info.name} (${info.key})\n${info.hint}`} aria-label={`${info.name} tool, key ${info.key}`}>
+      <Icon />
+    </button>
+  );
+}
+
+function Toggle({ on, onClick, label, hint, children }: { on: boolean; onClick: () => void; label: string; hint: string; children: React.ReactNode }) {
+  return (
+    <button className="tl-toggle" aria-pressed={on} onClick={onClick} data-tip={`${label}: ${on ? "on" : "off"}\n${hint}`} aria-label={label}>
+      {children}
+    </button>
+  );
+}
+
+function TimelineToolbar() {
+  const selection = useStore((s) => s.selection);
+  const linked = useStore((s) => s.selection.some((id) => findClip(s.project, id)?.clip.linkId));
   const zoom = useStore((s) => s.zoom);
-  const { splitAtPlayhead, trimToPlayhead, deleteSelected, duplicateSelected, setZoom } = useStore.getState();
+  const snap = useStore((s) => s.snap);
+  const overwrite = useStore((s) => s.overwrite);
+  const linkedSel = useStore((s) => s.linkedSelection);
+  const loop = useStore((s) => s.loop);
+  const hasRange = useStore((s) => !!s.project.range);
+  const s = useStore.getState();
+  const has = selection.length > 0;
   return (
     <div className="timeline-toolbar" role="toolbar" aria-label="Timeline tools">
-      <button className="tool-btn" onClick={splitAtPlayhead} title="Split the clip under the playhead (S)">
-        <IconSplit /> Split
-      </button>
-      <button className="tool-btn" onClick={() => trimToPlayhead("start")} title="Remove the part of the clip before the playhead (Q)">
-        <IconTrimStart /> Trim start
-      </button>
-      <button className="tool-btn" onClick={() => trimToPlayhead("end")} title="Remove the part of the clip after the playhead (W)">
-        <IconTrimEnd /> Trim end
-      </button>
+      <div className="tl-group tools" role="group" aria-label="Editing tool">
+        {TOOLS.map((t) => (
+          <ToolButton key={t.id} id={t.id} />
+        ))}
+      </div>
       <span className="divider" aria-hidden="true" />
-      <button className="tool-btn" onClick={duplicateSelected} disabled={!selection} title="Duplicate the selected clips (Ctrl+D)">
-        <IconDuplicate /> Duplicate
-      </button>
-      <button className="tool-btn danger" onClick={deleteSelected} disabled={!selection} title="Delete the selected clips (Del)">
-        <IconTrash /> Delete
-      </button>
+      <div className="tl-group" role="group" aria-label="Edit">
+        <button className="tool-btn" onClick={s.splitAtPlayhead} data-tip={"Split (S)\nCut the clip under the playhead in two. Shift+S cuts every track."}>
+          <IconSplit /> <span className="tl-label">Split</span>
+        </button>
+        <button className="tool-btn icon-only" onClick={() => s.trimToPlayhead("start")} data-tip={"Trim start (Q)\nRemove the part of the clip before the playhead"} aria-label="Trim start to playhead">
+          <IconTrimStart />
+        </button>
+        <button className="tool-btn icon-only" onClick={() => s.trimToPlayhead("end")} data-tip={"Trim end (W)\nRemove the part of the clip after the playhead"} aria-label="Trim end to playhead">
+          <IconTrimEnd />
+        </button>
+        <button className="tool-btn icon-only" onClick={s.rippleDeleteSelected} disabled={!has} data-tip={"Ripple delete (Shift+Delete)\nDelete and pull everything after it back, leaving no gap"} aria-label="Ripple delete">
+          <IconGap />
+        </button>
+        <button className="tool-btn icon-only danger" onClick={s.deleteSelected} disabled={!has} data-tip={"Delete (Delete)\nRemove the selected clips and leave a gap"} aria-label="Delete selected clips">
+          <IconTrash />
+        </button>
+        <button
+          className="tool-btn icon-only"
+          onClick={linked ? s.unlinkSelected : s.linkSelected}
+          disabled={!linked && selection.length < 2}
+          data-tip={linked ? "Unlink (Ctrl+L)\nLet these clips move on their own" : "Link (Ctrl+L)\nMake the selected clips move, trim and cut together"}
+          aria-label={linked ? "Unlink clips" : "Link clips"}
+        >
+          {linked ? <IconUnlink /> : <IconLink />}
+        </button>
+        <button className="tool-btn icon-only" onClick={() => s.addMarker()} data-tip={"Add marker (M)\nMark a moment; Shift+M jumps to the next one"} aria-label="Add marker at playhead">
+          <IconMarker />
+        </button>
+      </div>
       <span className="divider" aria-hidden="true" />
-      <label className="toggle compact" title="Snap clips to edges and the playhead">
-        <input type="checkbox" role="switch" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
-        <span className="toggle-track" aria-hidden="true" />
-        Snap
-      </label>
+      <div className="tl-group" role="group" aria-label="Options">
+        <Toggle on={snap} onClick={() => s.set({ snap: !snap })} label="Snapping" hint="Edges stick to clips, the playhead and markers. Hold Ctrl while dragging to skip it.">
+          <IconMagnet />
+        </Toggle>
+        <Toggle on={linkedSel} onClick={() => s.set({ linkedSelection: !linkedSel })} label="Linked selection" hint="Clicking a clip also picks the clips linked to it">
+          <IconLink />
+        </Toggle>
+        <Toggle on={overwrite} onClick={() => s.set({ overwrite: !overwrite })} label="Overwrite" hint="Dropped and moved clips replace what they land on, instead of pushing it later">
+          <IconOverwrite />
+        </Toggle>
+        <Toggle on={loop} onClick={() => s.set({ loop: !loop })} label="Loop in–out" hint={hasRange ? "Play the in–out range over and over" : "Set in (I) and out (O) first, then play it on a loop"}>
+          <IconLoop />
+        </Toggle>
+      </div>
       <div className="zoom">
-        <button className="icon-btn" onClick={() => setZoom(zoom / 1.4)} aria-label="Zoom out" title="Zoom out (-)">
+        <button className="icon-btn" onClick={() => s.setZoom(zoom / 1.4)} aria-label="Zoom out" data-tip="Zoom out (−)">
           <IconZoomOut />
         </button>
         <label className="sr-only" htmlFor="zoom-range">
           Timeline zoom
         </label>
-        <input id="zoom-range" type="range" min={0} max={1} step={0.001} value={Math.log(zoom / 2) / Math.log(300)} onChange={(e) => setZoom(2 * Math.pow(300, +e.target.value))} />
-        <button className="icon-btn" onClick={() => setZoom(zoom * 1.4)} aria-label="Zoom in" title="Zoom in (+)">
+        <input id="zoom-range" type="range" min={0} max={1} step={0.001} value={Math.log(zoom / 2) / Math.log(300)} onChange={(e) => s.setZoom(2 * Math.pow(300, +e.target.value))} data-tip="Zoom (Ctrl + mouse wheel)" />
+        <button className="icon-btn" onClick={() => s.setZoom(zoom * 1.4)} aria-label="Zoom in" data-tip="Zoom in (+)">
           <IconZoomIn />
         </button>
-        <button className="btn ghost small" onClick={fit}>
-          Fit
+        <button className="icon-btn" onClick={() => window.dispatchEvent(new Event("rexcut:zoom-fit"))} aria-label="Fit the whole edit" data-tip={"Fit (\\)\nShow the whole edit. Z zooms to the selection."}>
+          <IconFit />
         </button>
       </div>
     </div>
@@ -175,11 +414,20 @@ function TimelineEmpty() {
   const empty = useStore((s) => projectDuration(s.project) === 0);
   if (!empty) return null;
   return (
-    <p className="timeline-empty" style={{ left: HEAD_W + 16 }}>
-      Drag clips here from the library, or double-click a file to add it to the end.
-    </p>
+    <div className="timeline-empty" style={{ left: HEAD_W + 24 }}>
+      <IconImport />
+      <div>
+        <strong>Your timeline is empty</strong>
+        <span>Drag videos, photos or music here from the library or straight from your computer.</span>
+      </div>
+      <button className="btn small" onClick={() => void pickAndImport()}>
+        Import media
+      </button>
+    </div>
   );
 }
+
+/* ================================================================== ruler, markers, range */
 
 const STEPS = [1 / 30, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600];
 
@@ -187,37 +435,78 @@ function tickLabel(t: number) {
   const m = Math.floor(t / 60);
   const s = t % 60;
   if (t >= 3600) return `${Math.floor(t / 3600)}:${String(m % 60).padStart(2, "0")}:${String(Math.floor(s)).padStart(2, "0")}`;
-  return Number.isInteger(s) ? `${m}:${String(s).padStart(2, "0")}` : `${m}:${s.toFixed(2).padStart(5, "0")}`;
+  return Number.isInteger(+s.toFixed(6)) ? `${m}:${String(Math.round(s)).padStart(2, "0")}` : `${m}:${s.toFixed(2).padStart(5, "0")}`;
+}
+
+function RulerHead() {
+  const time = useStore((s) => s.time);
+  const fps = useStore((s) => s.project.fps);
+  return (
+    <div className="track-head ruler-head" style={{ width: HEAD_W }}>
+      <span className="ruler-time" data-tip="Playhead position">
+        {formatTime(time, fps)}
+      </span>
+      <button
+        className="icon-btn small add-track-btn"
+        aria-label="Add a track"
+        data-tip="Add a track"
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          useStore.getState().set({ menu: { x: r.left, y: r.bottom + 4, kind: "addTrack" } });
+        }}
+      >
+        <IconPlus />
+      </button>
+    </div>
+  );
 }
 
 function Ruler({ zoom, vp }: { zoom: number; vp: Viewport }) {
+  const markers = useStore((s) => s.project.markers);
   const step = STEPS.find((s) => s * zoom >= 90) ?? 3600;
   const minor = step / 5;
   const from = Math.max(0, Math.floor(vp.left / zoom / step) * step);
   const to = (vp.left + vp.width) / zoom + step;
   const ticks: number[] = [];
-  for (let t = from; t <= to; t += minor) ticks.push(+t.toFixed(6));
+  for (let i = 0, t = from; t <= to && i < 2000; i++, t = from + i * minor) ticks.push(+t.toFixed(6));
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const lane = e.currentTarget;
-    lane.setPointerCapture(e.pointerId);
+    if (e.button !== 0) return;
     const s = useStore.getState();
     s.setPlaying(false);
-    const seek = (x: number) => s.setTime((x - lane.getBoundingClientRect().left) / useStore.getState().zoom);
-    seek(e.clientX);
-    const move = (ev: PointerEvent) => seek(ev.clientX);
-    const up = () => {
-      lane.removeEventListener("pointermove", move);
-      lane.removeEventListener("pointerup", up);
-    };
-    lane.addEventListener("pointermove", move);
-    lane.addEventListener("pointerup", up);
+    const t0 = timeAtX(e.clientX);
+    if (e.shiftKey) {
+      // Shift-drag on the ruler marks the in–out range.
+      dragSession(e, {
+        threshold: 2,
+        onStart: () => useStore.getState().begin(),
+        onMove: (ev) => {
+          const t1 = timeAtX(ev.clientX);
+          useStore.getState().updateFromBase((p) => {
+            p.range = edit.cleanRange({ start: Math.min(t0, t1), end: Math.max(t0, t1) });
+          });
+        },
+        onEnd: (moved) => moved && useStore.getState().end(),
+      });
+      return;
+    }
+    s.setTime(t0);
+    dragSession(e, { threshold: 0, onMove: (ev) => useStore.getState().setTime(timeAtX(ev.clientX)) });
   };
 
   return (
     <div className="ruler-row" style={{ height: RULER_H }}>
-      <div className="track-head ruler-head" style={{ width: HEAD_W }} />
-      <div className="ruler" onPointerDown={onPointerDown} title="Click or drag to move the playhead">
+      <RulerHead />
+      <div
+        className="ruler"
+        onPointerDown={onPointerDown}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          useStore.getState().set({ menu: { x: e.clientX, y: e.clientY, kind: "ruler", t: timeAtX(e.clientX) } });
+        }}
+        data-tip={"Click or drag to move the playhead\nShift+drag marks an in–out range"}
+      >
         {ticks.map((t) => {
           const major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
           return (
@@ -226,10 +515,169 @@ function Ruler({ zoom, vp }: { zoom: number; vp: Viewport }) {
             </span>
           );
         })}
+        <RangeBar zoom={zoom} />
+        {markers?.map((m) => <MarkerFlag key={m.id} marker={m} zoom={zoom} />)}
       </div>
     </div>
   );
 }
+
+function MarkerFlag({ marker, zoom }: { marker: Marker; zoom: number }) {
+  const renaming = useStore((s) => s.renaming?.kind === "marker" && s.renaming.id === marker.id);
+  const fps = useStore((s) => s.project.fps);
+  return (
+    <div
+      className="marker-flag"
+      style={{ left: marker.t * zoom, ["--mk" as string]: marker.color }}
+      data-tip={`${marker.label || "Marker"} · ${formatTime(marker.t, fps)}\nDrag to move, double-click to name, right-click for more`}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        const s = useStore.getState();
+        s.setPlaying(false);
+        const t0 = marker.t;
+        const pts = edit.snapPoints(s.project, new Set(), s.time).filter((p) => Math.abs(p - t0) > 1e-6);
+        dragSession(e, {
+          onStart: () => useStore.getState().begin(),
+          onMove: (ev, dx) => {
+            const st = useStore.getState();
+            let t = Math.max(0, t0 + dx / st.zoom);
+            const sn = st.snap && !ev.ctrlKey ? edit.nearest(t, pts, SNAP_PX / st.zoom) : null;
+            if (sn !== null) t = sn;
+            setSnapAt(sn);
+            st.updateFromBase((p) => {
+              const m = p.markers?.find((x) => x.id === marker.id);
+              if (m) m.t = t;
+            });
+            tip(ev, formatTime(t, st.project.fps));
+          },
+          onEnd: (moved) => {
+            setSnapAt(null);
+            if (moved) useStore.getState().end();
+            else useStore.getState().setTime(t0);
+          },
+        });
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        useStore.getState().set({ renaming: { kind: "marker", id: marker.id } });
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        useStore.getState().set({ menu: { x: e.clientX, y: e.clientY, kind: "marker", markerId: marker.id } });
+      }}
+    >
+      <IconMarker />
+      {renaming ? (
+        <InlineName
+          value={marker.label}
+          placeholder="Marker name"
+          onDone={(v) => {
+            const s = useStore.getState();
+            s.set({ renaming: null });
+            if (v !== null && v !== marker.label) s.patchMarker(marker.id, { label: v });
+          }}
+        />
+      ) : (
+        marker.label && <span className="marker-label">{marker.label}</span>
+      )}
+    </div>
+  );
+}
+
+function RangeBar({ zoom }: { zoom: number }) {
+  const range = useStore((s) => s.project.range);
+  const fps = useStore((s) => s.project.fps);
+  if (!range) return null;
+  const grab = (part: "start" | "end" | "body") => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const s = useStore.getState();
+    const r0 = { ...range };
+    const pts = edit.snapPoints(s.project, new Set(), s.time).filter((p) => Math.abs(p - r0.start) > 1e-6 && Math.abs(p - r0.end) > 1e-6);
+    dragSession(e, {
+      cursor: part === "body" ? "dragging" : "trimming",
+      onStart: () => useStore.getState().begin(),
+      onMove: (ev, dx) => {
+        const st = useStore.getState();
+        const tol = st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0;
+        const edges = part === "body" ? [r0.start, r0.end] : [part === "start" ? r0.start : r0.end];
+        const sn = snapEdges(edges, dx / st.zoom, pts, tol);
+        const dt = sn.dt;
+        setSnapAt(sn.at);
+        const len = r0.end - r0.start;
+        const next = part === "body" ? { start: Math.max(0, r0.start + dt), end: Math.max(0, r0.start + dt) + len } : part === "start" ? { start: r0.start + dt, end: r0.end } : { start: r0.start, end: r0.end + dt };
+        st.updateFromBase((p) => {
+          p.range = edit.cleanRange(next) ?? p.range;
+        });
+        const cur = useStore.getState().project.range;
+        if (cur) tip(ev, `In ${formatTime(cur.start, fps)} · Out ${formatTime(cur.end, fps)} · ${formatTime(cur.end - cur.start, fps)} long`);
+      },
+      onEnd: (moved) => {
+        setSnapAt(null);
+        if (moved) useStore.getState().end();
+      },
+    });
+  };
+  return (
+    <div className="range-bar" style={{ left: range.start * zoom, width: (range.end - range.start) * zoom }} onPointerDown={grab("body")} data-tip={`In–out range, ${formatTime(range.end - range.start, fps)} long\nDrag to move it, drag its ends to change it. Alt+X clears it.`}>
+      <span className="range-handle start" onPointerDown={grab("start")} aria-hidden="true" />
+      <span className="range-handle end" onPointerDown={grab("end")} aria-hidden="true" />
+    </div>
+  );
+}
+
+function RangeOverlay({ zoom }: { zoom: number }) {
+  const range = useStore((s) => s.project.range);
+  if (!range) return null;
+  return <div className="range-overlay" style={{ left: HEAD_W + range.start * zoom, width: (range.end - range.start) * zoom, top: RULER_H }} aria-hidden="true" />;
+}
+
+function MarkerLines({ zoom }: { zoom: number }) {
+  const markers = useStore((s) => s.project.markers);
+  if (!markers?.length) return null;
+  return (
+    <>
+      {markers.map((m) => (
+        <div key={m.id} className="marker-line" style={{ left: HEAD_W + m.t * zoom, top: RULER_H, ["--mk" as string]: m.color }} aria-hidden="true" />
+      ))}
+    </>
+  );
+}
+
+/** A text box that edits a name in place: Enter or clicking away saves, Escape cancels. */
+function InlineName({ value, placeholder, onDone }: { value: string; placeholder: string; onDone: (v: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  const finish = (v: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(v === null ? null : v.trim());
+  };
+  return (
+    <input
+      ref={ref}
+      className="inline-name"
+      defaultValue={value}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(e.currentTarget.value);
+        if (e.key === "Escape") finish(null);
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+    />
+  );
+}
+
+/* ================================================================== tracks */
 
 /** Dropping media here creates a new track above the others. */
 function NewTrackZone() {
@@ -239,7 +687,7 @@ function NewTrackZone() {
       className={`new-track-zone${over ? " over" : ""}`}
       data-new-track="1"
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("application/x-rexcut-media")) {
+        if (e.dataTransfer.types.includes(MEDIA_MIME)) {
           e.preventDefault();
           setOver(true);
         }
@@ -247,127 +695,228 @@ function NewTrackZone() {
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         setOver(false);
-        const id = e.dataTransfer.getData("application/x-rexcut-media");
-        if (!id) return;
-        const lane = e.currentTarget.getBoundingClientRect();
-        const s = useStore.getState();
-        s.addMediaToTimeline(id, { newTrack: true, start: Math.max(0, (e.clientX - lane.left - HEAD_W) / s.zoom) });
+        const id = e.dataTransfer.getData(MEDIA_MIME);
+        if (id) useStore.getState().addMediaToTimeline(id, { newTrack: true, start: timeAtX(e.clientX) });
       }}
     >
-      <span style={{ left: HEAD_W + 8 }}>Drop here for a new track</span>
+      <span style={{ left: HEAD_W + 8 }}>
+        <IconPlus /> Drop here to put it on a new track
+      </span>
     </div>
   );
 }
 
-function trackLabel(t: Track, project: Project) {
-  if (t.main) return "Main";
+export function trackLabel(t: Track, project: Project) {
+  if (t.name) return t.name;
+  if (t.main) return "Main video";
   const same = project.tracks.filter((x) => x.kind === t.kind && !x.main);
-  const n = same.indexOf(t) + 1;
   const base = t.kind === "visual" ? "Overlay" : t.kind === "text" ? "Text" : "Audio";
-  return same.length > 1 ? `${base} ${n}` : base;
+  return same.length > 1 ? `${base} ${same.indexOf(t) + 1}` : base;
 }
 
-const TrackRow = memo(function TrackRow({ track, project, zoom, vp, snap }: { track: Track; index: number; project: Project; zoom: number; vp: Viewport; snap: boolean }) {
-  const media = useStore((s) => s.media);
-  const selection = useStore((s) => s.selection);
-  const update = useStore((s) => s.update);
-  const h = trackHeight(track);
-  const [over, setOver] = useState(false);
-  const canMute = track.kind !== "text";
-  const canHide = track.kind !== "audio";
+function TrackHead({ track, project, h }: { track: Track; project: Project; h: number }) {
+  const renaming = useStore((s) => s.renaming?.kind === "track" && s.renaming.id === track.id);
+  const s = useStore.getState();
+  const label = trackLabel(track, project);
+  const count = track.clips.length;
 
-  const setFlag = (k: "muted" | "hidden") =>
-    update((p) => {
-      const t = p.tracks.find((x) => x.id === track.id);
-      if (t) t[k] = !t[k];
+  const startReorder = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rows = [...document.querySelectorAll<HTMLElement>(".timeline .track-row")];
+    let target = -1;
+    dragSession(e, {
+      cursor: "dragging",
+      onMove: (ev) => {
+        // The drop line goes on the row edge nearest the pointer.
+        let best = 0;
+        let bd = Infinity;
+        rows.forEach((r, i) => {
+          const rect = r.getBoundingClientRect();
+          for (const [y, idx] of [
+            [rect.top, i],
+            [rect.bottom, i + 1],
+          ] as const) {
+            const d = Math.abs(ev.clientY - y);
+            if (d < bd) {
+              bd = d;
+              best = idx;
+            }
+          }
+        });
+        target = best;
+        const ref = rows[Math.min(best, rows.length - 1)].getBoundingClientRect();
+        document.documentElement.style.setProperty("--reorder-y", `${best >= rows.length ? ref.bottom : ref.top}px`);
+        document.body.classList.add("reorder-line");
+        tip(ev, `Move "${label}"`);
+      },
+      onEnd: (moved) => {
+        document.body.classList.remove("reorder-line");
+        if (moved && target >= 0) useStore.getState().moveTrack(track.id, target);
+      },
     });
+  };
+
+  const startResize = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const h0 = h;
+    dragSession(e, {
+      threshold: 0,
+      cursor: "resizing-row",
+      onStart: () => useStore.getState().begin(),
+      onMove: (_ev, _dx, dy) => {
+        const height = clamp(Math.round(h0 + dy), 28, 180);
+        useStore.getState().updateFromBase((p) => {
+          const t = p.tracks.find((x) => x.id === track.id);
+          if (t) t.height = height;
+        });
+      },
+      onEnd: (moved) => moved && useStore.getState().end(),
+    });
+  };
 
   return (
-    <div className={`track-row ${track.kind}${track.main ? " main" : ""}`} style={{ height: h }}>
-      <div className="track-head" style={{ width: HEAD_W }}>
-        <span className="track-icon" aria-hidden="true">
-          {track.kind === "audio" ? <IconMusic /> : track.kind === "text" ? <IconText /> : <IconFilm />}
+    <div
+      className={`track-head${track.locked ? " locked" : ""}`}
+      style={{ width: HEAD_W }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        s.set({ menu: { x: e.clientX, y: e.clientY, kind: "track", trackId: track.id } });
+      }}
+    >
+      <span className="track-grip" onPointerDown={startReorder} data-tip="Drag to move this track up or down" aria-hidden="true">
+        <IconGrip />
+      </span>
+      <span className={`track-icon ${track.kind}`} aria-hidden="true">
+        {track.kind === "audio" ? <IconMusic /> : track.kind === "text" ? <IconText /> : <IconFilm />}
+      </span>
+      {renaming ? (
+        <InlineName
+          value={track.name ?? ""}
+          placeholder={label}
+          onDone={(v) => {
+            const st = useStore.getState();
+            st.set({ renaming: null });
+            if (v !== null && v !== (track.name ?? "")) st.patchTrack(track.id, { name: v || undefined });
+          }}
+        />
+      ) : (
+        <span className="track-name" onDoubleClick={() => s.set({ renaming: { kind: "track", id: track.id } })} data-tip={`${label}${track.main ? "\nThe main track is magnetic: its clips always stay back to back" : ""}\n${count} clip${count === 1 ? "" : "s"} · double-click to rename`}>
+          {label}
         </span>
-        <span className="track-name">{trackLabel(track, project)}</span>
-        <span className="track-tools">
-          {canHide && (
-            <button className="icon-btn small" aria-pressed={track.hidden} onClick={() => setFlag("hidden")} aria-label={track.hidden ? "Show track" : "Hide track"} title={track.hidden ? "Show track" : "Hide track"}>
-              {track.hidden ? <IconEyeOff /> : <IconEye />}
-            </button>
-          )}
-          {canMute && (
-            <button className="icon-btn small" aria-pressed={track.muted} onClick={() => setFlag("muted")} aria-label={track.muted ? "Unmute track" : "Mute track"} title={track.muted ? "Unmute track" : "Mute track"}>
-              {track.muted ? <IconMute /> : <IconVolume />}
-            </button>
-          )}
-        </span>
-      </div>
+      )}
+      <span className="track-tools">
+        <button className={`icon-btn small${track.locked ? " on" : ""}`} aria-pressed={!!track.locked} onClick={() => s.patchTrack(track.id, { locked: !track.locked })} aria-label={track.locked ? "Unlock track" : "Lock track"} data-tip={track.locked ? "Unlock track" : "Lock track so nothing on it can change"}>
+          {track.locked ? <IconLock /> : <IconUnlock />}
+        </button>
+        {track.kind === "audio" && (
+          <button className={`icon-btn small${track.solo ? " on" : ""}`} aria-pressed={!!track.solo} onClick={() => s.patchTrack(track.id, { solo: !track.solo })} aria-label={track.solo ? "Stop solo" : "Solo track"} data-tip={track.solo ? "Stop solo" : "Solo: hear only this track"}>
+            <IconHeadphones />
+          </button>
+        )}
+        {track.kind !== "audio" && (
+          <button className={`icon-btn small${track.hidden ? " on" : ""}`} aria-pressed={track.hidden} onClick={() => s.patchTrack(track.id, { hidden: !track.hidden })} aria-label={track.hidden ? "Show track" : "Hide track"} data-tip={track.hidden ? "Show track" : "Hide this track in the preview and the export"}>
+            {track.hidden ? <IconEyeOff /> : <IconEye />}
+          </button>
+        )}
+        {track.kind !== "text" && (
+          <button className={`icon-btn small${track.muted ? " on" : ""}`} aria-pressed={track.muted} onClick={() => s.patchTrack(track.id, { muted: !track.muted })} aria-label={track.muted ? "Unmute track" : "Mute track"} data-tip={track.muted ? "Unmute track" : "Mute track"}>
+            {track.muted ? <IconMute /> : <IconVolume />}
+          </button>
+        )}
+      </span>
+      <span className="track-resize" onPointerDown={startResize} data-tip="Drag to make the track taller or shorter" aria-hidden="true" />
+    </div>
+  );
+}
+
+const mediaKindOf = (m: Media) => trackKindFor(m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : "video");
+
+const TrackRow = memo(function TrackRow({ track, project, zoom, vp }: { track: Track; project: Project; zoom: number; vp: Viewport }) {
+  const media = useStore((s) => s.media);
+  const selection = useStore((s) => s.selection);
+  const h = trackHeight(track);
+  const [ghost, setGhost] = useState<{ start: number; dur: number; ok: boolean } | null>(null);
+
+  const dropTime = (clientX: number, dur: number) => {
+    const s = useStore.getState();
+    const t = timeAtX(clientX);
+    if (!s.snap) return t;
+    const pts = edit.snapPoints(s.project, new Set(), s.time);
+    const sn = snapEdges([t, t + dur], 0, pts, SNAP_PX / s.zoom);
+    return Math.max(0, t + sn.dt);
+  };
+
+  return (
+    <div className={`track-row ${track.kind}${track.main ? " main" : ""}${track.locked ? " locked" : ""}`} style={{ height: h }}>
+      <TrackHead track={track} project={project} h={h} />
       <div
-        className={`lane${over ? " drop-over" : ""}${track.hidden ? " is-hidden" : ""}`}
+        className={`lane${ghost ? " drop-over" : ""}${track.hidden ? " is-hidden" : ""}`}
         data-track-id={track.id}
         data-track-kind={track.kind}
+        data-locked={track.locked ? "1" : undefined}
         onPointerDown={(e) => {
           if (e.target !== e.currentTarget || e.button !== 0) return;
-          // Clicking empty space clears the selection and moves the playhead there; keep dragging to scrub.
-          const lane = e.currentTarget;
-          const s = useStore.getState();
-          s.select([]);
-          s.setPlaying(false);
-          const seek = (x: number) => s.setTime((x - lane.getBoundingClientRect().left) / useStore.getState().zoom);
-          seek(e.clientX);
-          lane.setPointerCapture(e.pointerId);
-          const move = (ev: PointerEvent) => seek(ev.clientX);
-          const up = () => {
-            lane.removeEventListener("pointermove", move);
-            lane.removeEventListener("pointerup", up);
-          };
-          lane.addEventListener("pointermove", move);
-          lane.addEventListener("pointerup", up);
+          laneDown(e);
+        }}
+        onDoubleClick={(e) => {
+          if (e.target !== e.currentTarget) return;
+          // Double-clicking a gap closes it.
+          if (useStore.getState().closeGapAt(track.id, timeAtX(e.clientX))) useStore.getState().toast("info", "Gap closed");
         }}
         onContextMenu={(e) => {
           if (e.target !== e.currentTarget) return;
           e.preventDefault();
-          const s = useStore.getState();
-          s.select([]);
-          s.set({ menu: { x: e.clientX, y: e.clientY } });
+          useStore.getState().set({ menu: { x: e.clientX, y: e.clientY, kind: "lane", trackId: track.id, t: timeAtX(e.clientX) } });
         }}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("application/x-rexcut-media")) {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            setOver(true);
-          }
+          if (!e.dataTransfer.types.includes(MEDIA_MIME)) return;
+          e.preventDefault();
+          const m = useStore.getState().media[mediaDrag() ?? ""];
+          const ok = (m ? mediaKindOf(m) === track.kind : true) && !track.locked;
+          e.dataTransfer.dropEffect = "copy";
+          const dur = m ? (m.kind === "image" ? 5 : Math.max(0.1, m.duration)) : 3;
+          const start = dropTime(e.clientX, dur);
+          if (!ghost || Math.abs(ghost.start - start) > 1e-3 || ghost.ok !== ok) setGhost({ start, dur, ok });
         }}
-        onDragLeave={() => setOver(false)}
+        onDragLeave={() => setGhost(null)}
         onDrop={(e) => {
-          setOver(false);
-          const id = e.dataTransfer.getData("application/x-rexcut-media");
+          const g = ghost;
+          setGhost(null);
+          const id = e.dataTransfer.getData(MEDIA_MIME);
           const s = useStore.getState();
           const m = s.media[id];
           if (!m) return;
-          const kind = trackKindFor(m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : "video");
-          const start = Math.max(0, (e.clientX - e.currentTarget.getBoundingClientRect().left) / s.zoom);
-          s.addMediaToTimeline(id, kind === track.kind ? { trackId: track.id, start } : { start });
+          const fits = mediaKindOf(m) === track.kind && !track.locked;
+          s.placeMedia([id], { trackId: fits ? track.id : null, start: g?.start ?? timeAtX(e.clientX) });
         }}
       >
-        {track.clips.map((c) => {
+        {track.clips.map((c, i) => {
           const x = c.start * zoom;
           const w = c.duration * zoom;
           if (x > vp.left + vp.width + 200 || x + w < vp.left - 200) return null;
-          return <ClipView key={c.id} clip={c} media={c.mediaId ? media[c.mediaId] : undefined} zoom={zoom} height={h} selected={selection.includes(c.id)} vp={vp} snap={snap} />;
+          return <ClipView key={c.id} clip={c} index={i} track={track} media={c.mediaId ? media[c.mediaId] : undefined} zoom={zoom} height={h} selected={selection.includes(c.id)} vp={vp} />;
         })}
+        {ghost && (
+          <div className={`drop-ghost${ghost.ok ? "" : " elsewhere"}`} style={{ left: ghost.start * zoom, width: Math.max(4, ghost.dur * zoom), height: h - 6 }} aria-hidden="true">
+            {ghost.ok ? (track.main ? "Insert here" : "Drop here") : "Goes on a matching track"}
+          </div>
+        )}
         {track.main &&
           track.clips.map((c, i) => {
             const cut = cutBefore(track, i);
             if (!cut) return null;
             const name = TRANSITIONS.find((t) => t.kind === cut.kind)?.name ?? "Transition";
-            const w = Math.max(14, cut.duration * zoom);
+            const w = Math.max(16, cut.duration * zoom);
             return (
               <button
                 key={`tr-${c.id}`}
                 className="cut-transition"
-                style={{ left: cut.at * zoom - w / 2, width: w, top: h / 2 - 9 }}
-                title={`${name}, ${cut.duration.toFixed(2)} s`}
+                style={{ left: cut.at * zoom - w / 2, width: w, top: h / 2 - 10 }}
+                data-tip={`${name}, ${cut.duration.toFixed(2)} s\nClick to edit`}
                 aria-label={`${name} transition, ${cut.duration.toFixed(2)} seconds. Edit`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
@@ -385,182 +934,119 @@ const TrackRow = memo(function TrackRow({ track, project, zoom, vp, snap }: { tr
   );
 });
 
-function snapPoints(p: Project, exclude: Set<string>): number[] {
-  const pts = [0, useStore.getState().time];
-  for (const t of p.tracks) for (const c of t.clips) if (!exclude.has(c.id)) pts.push(c.start, clipEnd(c));
-  return pts;
+/** Empty lane: a click moves the playhead and clears the selection, a drag draws a selection box. */
+function laneDown(e: React.PointerEvent) {
+  const s = useStore.getState();
+  s.setPlaying(false);
+  const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+  const base = additive ? s.selection : [];
+  const t0 = timeAtX(e.clientX);
+  const y0 = e.clientY;
+  const content = (e.currentTarget as HTMLElement).closest(".timeline-content") as HTMLElement;
+  const css = document.documentElement.style;
+  dragSession(e, {
+    threshold: 4,
+    onMove: (ev) => {
+      const t1 = timeAtX(ev.clientX);
+      const top = Math.min(y0, ev.clientY);
+      const bottom = Math.max(y0, ev.clientY);
+      const rows = new Set<string>();
+      for (const lane of document.querySelectorAll<HTMLElement>(".timeline .lane[data-track-id]")) {
+        const r = lane.getBoundingClientRect();
+        if (r.bottom > top && r.top < bottom && !lane.dataset.locked) rows.add(lane.dataset.trackId!);
+      }
+      const st = useStore.getState();
+      const hit = edit.clipsInBox(st.project, Math.min(t0, t1), Math.max(t0, t1), rows);
+      st.set({ selection: [...new Set([...base, ...(st.linkedSelection ? edit.withLinked(st.project, hit) : hit)])] });
+      const c = content.getBoundingClientRect();
+      css.setProperty("--mq-l", `${HEAD_W + Math.min(t0, t1) * st.zoom}px`);
+      css.setProperty("--mq-w", `${Math.abs(t1 - t0) * st.zoom}px`);
+      css.setProperty("--mq-t", `${top - c.top}px`);
+      css.setProperty("--mq-h", `${bottom - top}px`);
+      document.body.classList.add("marquee-on");
+      tip(ev, hit.length ? `${hit.length} clip${hit.length === 1 ? "" : "s"}` : "Drag over clips to select them");
+    },
+    onEnd: (moved) => {
+      document.body.classList.remove("marquee-on");
+      if (moved) return;
+      const st = useStore.getState();
+      if (!additive) st.select([]);
+      st.setTime(t0);
+    },
+  });
 }
 
-function nearest(v: number, pts: number[], tol: number): number | null {
-  let best: number | null = null;
-  let bd = tol;
-  for (const p of pts) {
-    const d = Math.abs(p - v);
-    if (d < bd) {
-      bd = d;
-      best = p;
-    }
-  }
-  return best;
-}
+/* ================================================================== clips */
 
-type DragMode = "move" | "trim-left" | "trim-right";
+type Grip = "body" | "start" | "end";
 
-const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, vp, snap }: { clip: Clip; media?: Media; zoom: number; height: number; selected: boolean; vp: Viewport; snap: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
+const ClipView = memo(function ClipView({ clip, index, track, media, zoom, height, selected, vp }: { clip: Clip; index: number; track: Track; media?: Media; zoom: number; height: number; selected: boolean; vp: Viewport }) {
   const x = clip.start * zoom;
   const w = Math.max(2, clip.duration * zoom);
+  const ch = height - 6;
+  const [razorX, setRazorX] = useState<number | null>(null);
+  const tool = useStore((s) => s.tool);
+  const fps = useStore((s) => s.project.fps);
 
-  const onPointerDown = useCallback(
-    (mode: DragMode) => (e: React.PointerEvent) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      const s = useStore.getState();
-      if (e.shiftKey || e.ctrlKey || e.metaKey) {
-        s.select([clip.id], true);
-        return;
-      }
-      if (!s.selection.includes(clip.id)) s.select([clip.id]);
-      s.setPlaying(false);
+  const onPointerDown = (grip: Grip) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || track.locked) return;
+    e.stopPropagation();
+    const s = useStore.getState();
+    s.setPlaying(false);
 
-      const sx = e.clientX;
-      const base = findClip(s.project, clip.id);
-      if (!base) return;
-      const orig = { ...base.clip };
-      const fromTrack = base.track.id;
-      const pts = snapPoints(s.project, new Set([clip.id]));
-      let started = false;
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (s.tool === "razor") {
+      let t = timeAtX(e.clientX);
+      if (s.snap && !e.ctrlKey) t = edit.nearest(t, [s.time, ...(s.project.markers ?? []).map((m) => m.t)], SNAP_PX / s.zoom) ?? t;
+      s.razorAt(clip.id, t, e.shiftKey);
+      return;
+    }
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      s.select([clip.id], true);
+      return;
+    }
+    if (!s.selection.includes(clip.id)) s.select([clip.id]);
 
-      const move = (ev: PointerEvent) => {
-        const dxPx = ev.clientX - sx;
-        if (!started) {
-          if (Math.abs(dxPx) < 3 && Math.abs(ev.clientY - e.clientY) < 3) return;
-          started = true;
-          s.begin();
-          document.body.classList.add(mode === "move" ? "dragging" : "trimming");
-        }
-        const z = useStore.getState().zoom;
-        const tol = snap ? SNAP_PX / z : 0;
-        let dt = dxPx / z;
-
-        // Which lane is under the pointer (for moving between tracks)?
-        let targetTrack = fromTrack;
-        let makeNew = false;
-        if (mode === "move") {
-          const el = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => (n as HTMLElement).dataset?.trackId || (n as HTMLElement).dataset?.newTrack) as HTMLElement | undefined;
-          if (el?.dataset.newTrack) makeNew = true;
-          else if (el?.dataset.trackId && el.dataset.trackKind === trackKindFor(orig.kind)) targetTrack = el.dataset.trackId;
-        }
-
-        let snapped: number | null = null;
-        const rulerEl = document.querySelector(".timeline .ruler");
-        const pointerT = rulerEl ? (ev.clientX - rulerEl.getBoundingClientRect().left) / z : orig.start + dt;
-
-        useStore.getState().updateFromBase((p) => {
-          const f = findClip(p, clip.id);
-          if (!f) return;
-          const c = f.clip;
-          const m = media;
-          if (mode === "move") {
-            let start = Math.max(0, orig.start + dt);
-            if (tol) {
-              const a = nearest(start, pts, tol);
-              const b = nearest(start + orig.duration, pts, tol);
-              if (a !== null && (b === null || Math.abs(a - start) <= Math.abs(b - start - orig.duration))) {
-                start = a;
-                snapped = a;
-              } else if (b !== null) {
-                start = b - orig.duration;
-                snapped = b;
-              }
-            }
-            c.start = Math.max(0, start);
-            let dest = p.tracks.find((t) => t.id === targetTrack)!;
-            if (makeNew) {
-              dest = newTrack(trackKindFor(orig.kind));
-              const firstSame = p.tracks.findIndex((t) => t.kind === dest.kind);
-              p.tracks.splice(dest.kind === "audio" ? (firstSame < 0 ? p.tracks.length : firstSame) : 0, 0, dest);
-            }
-            if (dest.id !== f.track.id) {
-              f.track.clips.splice(f.index, 1);
-              dest.clips.push(c);
-            }
-            if (dest.main) {
-              // Insert where the pointer is, measured against the centres of the other clips; packing closes gaps.
-              const centre = pointerT;
-              const others = dest.clips.filter((o) => o.id !== c.id).sort((a, b) => a.start - b.start);
-              const idx = others.filter((o) => o.start + o.duration / 2 < centre).length;
-              c.start = idx < others.length ? others[idx].start - 1e-4 : Number.MAX_SAFE_INTEGER;
-            } else if (collides(dest, c.start, c.duration, c.id)) resolveOverlaps(dest, c.id);
-          } else if (mode === "trim-left") {
-            const minDt = c.kind === "video" || c.kind === "audio" ? -orig.inPoint / orig.speed : -orig.start;
-            dt = clamp(dt, Math.max(minDt, -orig.start), orig.duration - MIN_CLIP);
-            if (tol && !f.track.main) {
-              const sp = nearest(orig.start + dt, pts, tol);
-              if (sp !== null) {
-                dt = clamp(sp - orig.start, Math.max(minDt, -orig.start), orig.duration - MIN_CLIP);
-                snapped = sp;
-              }
-            }
-            if (!f.track.main) c.start = orig.start + dt;
-            c.duration = orig.duration - dt;
-            c.inPoint = Math.max(0, orig.inPoint + dt * orig.speed);
-            c.keyframes = shiftedKeys(orig.keyframes, -dt);
-            if (!f.track.main) resolveOverlapsLeft(f.track, c);
-          } else {
-            const maxD = maxDuration(orig, m);
-            let d = clamp(orig.duration + dt, MIN_CLIP, maxD);
-            if (tol) {
-              const sp = nearest(orig.start + d, pts, tol);
-              if (sp !== null) {
-                d = clamp(sp - orig.start, MIN_CLIP, maxD);
-                snapped = sp;
-              }
-            }
-            c.duration = d;
-            if (!f.track.main && collides(f.track, c.start, c.duration, c.id)) resolveOverlaps(f.track, c.id);
-          }
-        });
-        // On the magnetic main track clips are re-packed, so a snap there is not where the clip ends up.
-        const onMain = mode === "move" && useStore.getState().project.tracks.find((t) => t.clips.some((x) => x.id === clip.id))?.main;
-        const next = onMain ? null : snapped;
-        if (useStore.getState().snapAt !== next) useStore.setState({ snapAt: next });
-      };
-      const up = () => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", up);
-        document.body.classList.remove("dragging", "trimming");
-        useStore.setState({ snapAt: null });
-        if (started) useStore.getState().end();
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
-    },
-    [clip.id, media, snap],
-  );
+    if (grip !== "body") {
+      if (s.tool === "roll") return startRoll(e, clip, grip);
+      return startTrim(e, clip, grip, s.tool === "ripple");
+    }
+    if (s.tool === "slip") return startSlip(e, clip);
+    if (s.tool === "slide") return startSlide(e, clip);
+    startMove(e, clip, track);
+  };
 
   const missing = media?.missing || (clip.kind !== "text" && !media);
   const label = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing media");
+  const showWaveStrip = clip.kind === "video" && !!media?.waveform && clip.volume > 0 && ch >= 40;
+  const prevTouch = index > 0 && Math.abs(clipEnd(track.clips[index - 1]) - clip.start) < edit.TOUCH;
 
   return (
     <div
-      ref={ref}
-      className={`clip ${clip.kind}${selected ? " selected" : ""}${missing ? " missing" : ""}`}
-      style={{ left: x, width: w, height: height - 6 }}
-      onPointerDown={onPointerDown("move")}
+      className={`clip ${clip.kind}${selected ? " selected" : ""}${missing ? " missing" : ""}${clip.linkId ? " linked" : ""}${clip.color ? " colored" : ""}`}
+      style={{ left: x, width: w, height: ch, ["--clip-color" as string]: clip.color }}
+      onPointerDown={onPointerDown("body")}
+      onPointerMove={(e) => {
+        if (tool !== "razor") return;
+        const r = e.currentTarget.getBoundingClientRect();
+        setRazorX(e.clientX - r.left);
+      }}
+      onPointerLeave={() => setRazorX(null)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        window.dispatchEvent(new Event("rexcut:focus-inspector"));
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
         const s = useStore.getState();
         if (!s.selection.includes(clip.id)) s.select([clip.id]);
-        s.set({ menu: { x: e.clientX, y: e.clientY } });
+        s.set({ menu: { x: e.clientX, y: e.clientY, kind: "clips", t: timeAtX(e.clientX), trackId: track.id } });
       }}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
       aria-haspopup="menu"
-      aria-label={`${clip.kind} clip ${label}`}
+      aria-label={`${clip.kind} clip ${label}, ${formatTime(clip.duration, fps)} long`}
       onKeyDown={(e) => {
         const s = useStore.getState();
         if (e.key === "Enter" || e.key === " ") {
@@ -572,21 +1058,29 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
           e.stopPropagation();
           if (!s.selection.includes(clip.id)) s.select([clip.id]);
           const r = e.currentTarget.getBoundingClientRect();
-          s.set({ menu: { x: r.left + 8, y: r.bottom + 4 } });
+          s.set({ menu: { x: r.left + 8, y: r.bottom + 4, kind: "clips", trackId: track.id } });
         }
       }}
     >
-      {clip.kind === "video" && media?.thumbs && <Thumbnails clip={clip} media={media} zoom={zoom} height={height - 6} vp={vp} x={x} />}
-      {clip.kind === "image" && media?.previewUrl && <div className="clip-image" style={{ backgroundImage: `url("${media.previewUrl}")`, backgroundSize: `auto ${height - 6}px` }} />}
-      {clip.kind === "audio" && media?.waveform && <WaveformView clip={clip} media={media} zoom={zoom} height={height - 6} vp={vp} x={x} />}
+      {clip.kind === "video" && media?.thumbs && <Thumbnails clip={clip} media={media} zoom={zoom} height={showWaveStrip ? ch - 14 : ch} vp={vp} x={x} />}
+      {clip.kind === "image" && media?.previewUrl && <div className="clip-image" style={{ backgroundImage: `url("${media.previewUrl}")`, backgroundSize: `auto ${ch}px` }} />}
+      {clip.kind === "audio" && media?.waveform && <WaveformView clip={clip} media={media} zoom={zoom} height={ch} top={0} vp={vp} x={x} />}
+      {showWaveStrip && <WaveformView clip={clip} media={media!} zoom={zoom} height={14} top={ch - 14} vp={vp} x={x} strip />}
+      {clip.color && <span className="clip-color" aria-hidden="true" />}
       <span className="clip-label">
-        {clip.speed !== 1 && <b className="clip-speed">{clip.speed.toFixed(2).replace(/\.?0+$/, "")}×</b>}
-        {label}
+        {clip.linkId && (
+          <span className="clip-badge" data-tip="Linked: moves together with its partner" aria-label="Linked">
+            <IconLink />
+          </span>
+        )}
+        {clip.speed !== 1 && <b className="clip-speed">{+clip.speed.toFixed(2)}×</b>}
+        <span className="clip-name">{label}</span>
+        {w > 140 && <span className="clip-dur">{formatTime(clip.duration, fps)}</span>}
       </span>
       {(clip.fadeIn > 0 || clip.fadeOut > 0) && (
-        <svg className="clip-fades" width={w} height={height - 6} aria-hidden="true">
-          {clip.fadeIn > 0 && <path d={`M0 ${height - 6} L${clip.fadeIn * zoom} 0 L0 0Z`} />}
-          {clip.fadeOut > 0 && <path d={`M${w} ${height - 6} L${w - clip.fadeOut * zoom} 0 L${w} 0Z`} />}
+        <svg className="clip-fades" width={w} height={ch} aria-hidden="true">
+          {clip.fadeIn > 0 && <path d={`M0 ${ch} L${clip.fadeIn * zoom} 0 L0 0Z`} />}
+          {clip.fadeOut > 0 && <path d={`M${w} ${ch} L${w - clip.fadeOut * zoom} 0 L${w} 0Z`} />}
         </svg>
       )}
       {selected && clip.keyframes && (
@@ -598,22 +1092,281 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
             ))}
         </span>
       )}
-      <span className="trim left" onPointerDown={onPointerDown("trim-left")} aria-hidden="true" />
-      <span className="trim right" onPointerDown={onPointerDown("trim-right")} aria-hidden="true" />
+      {selected && !track.locked && tool === "select" && w > 48 && clip.kind !== "text" && <FadeHandles clip={clip} zoom={zoom} />}
+      {selected && !track.locked && tool === "select" && clip.kind === "audio" && <VolumeLine clip={clip} height={ch} />}
+      {razorX !== null && <span className="razor-line" style={{ left: razorX }} aria-hidden="true" />}
+      <span className={`trim left${prevTouch ? " touching" : ""}`} onPointerDown={onPointerDown("start")} data-tip={tool === "roll" ? "Drag to roll this cut" : tool === "ripple" ? "Drag to ripple trim" : "Drag to trim"} aria-hidden="true" />
+      <span className="trim right" onPointerDown={onPointerDown("end")} data-tip={tool === "roll" ? "Drag to roll this cut" : tool === "ripple" ? "Drag to ripple trim" : "Drag to trim"} aria-hidden="true" />
     </div>
   );
 });
 
-/** After a left trim moved a clip earlier, push nothing: instead clamp so it cannot run over the previous clip. */
-function resolveOverlapsLeft(t: Track, c: Clip) {
-  const prev = t.clips.filter((x) => x.id !== c.id && clipEnd(x) <= c.start + c.duration && x.start < c.start + 1e-6).sort((a, b) => clipEnd(b) - clipEnd(a))[0];
-  if (prev && clipEnd(prev) > c.start) {
-    const fix = clipEnd(prev) - c.start;
-    c.start += fix;
-    c.duration -= fix;
-    c.inPoint += fix * c.speed;
-    shiftKeys(c, -fix);
+/** The clips that go along with a clip: the selection when it is part of it, else the clip and its links. */
+function companions(clipId: string): string[] {
+  const s = useStore.getState();
+  if (s.selection.includes(clipId)) return s.selection;
+  return s.linkedSelection ? edit.withLinked(s.project, [clipId]) : [clipId];
+}
+
+function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
+  const s = useStore.getState();
+  const ids = companions(clip.id);
+  const linked = new Set(edit.withLinked(s.project, [clip.id]));
+  const single = ids.every((id) => linked.has(id));
+  const kind = trackKindFor(clip.kind);
+  const orig = { ...clip };
+  const span = edit.spanOf(s.project, ids) ?? { start: clip.start, end: clipEnd(clip) };
+  const pts = edit.snapPoints(s.project, new Set(ids), s.time);
+  const rows = edit.tracksFor(s.project, kind, false);
+  const fromRow = rows.findIndex((t) => t.id === track.id);
+  let rowDelta = 0;
+
+  dragSession(e, {
+    cursor: "dragging",
+    onStart: () => useStore.getState().begin(),
+    onMove: (ev, dx) => {
+      const st = useStore.getState();
+      const tol = st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0;
+      const copy = ev.altKey;
+      const lane = laneAt(ev.clientX, ev.clientY);
+      const pointerT = timeAtX(ev.clientX);
+      let snapped: number | null = null;
+      let dt = dx / st.zoom;
+
+      if (single) {
+        // One clip (with its linked clips): may change rows, go onto or off the main track, or start a new track.
+        let target = track.id;
+        let makeNew = false;
+        if (lane?.dataset.newTrack) makeNew = true;
+        else if (lane?.dataset.trackId && lane.dataset.trackKind === kind && !lane.dataset.locked) target = lane.dataset.trackId;
+        const sn = snapEdges([orig.start, clipEnd(orig)], dt, pts, tol);
+        dt = sn.dt;
+        snapped = sn.at;
+        let moved = 0;
+        st.updateFromBase((p) => {
+          const f = findClip(p, clip.id);
+          if (!f) return;
+          const c = f.clip;
+          const from = f.track;
+          if (copy) {
+            const dup: Clip = { ...structuredClone(c), id: uid("c") };
+            delete dup.linkId;
+            from.clips.splice(f.index, 0, dup);
+          }
+          let dest = p.tracks.find((t) => t.id === target) ?? from;
+          if (makeNew) {
+            dest = newTrack(kind);
+            edit.insertTrack(p, dest);
+          }
+          if (dest !== from) {
+            from.clips.splice(from.clips.indexOf(c), 1);
+            dest.clips.push(c);
+          }
+          if (dest.main) {
+            edit.insertOnMain(dest, c, pointerT);
+            snapped = null;
+          } else {
+            c.start = Math.max(0, orig.start + dt);
+            if (st.overwrite) edit.overwriteRange(dest, c.start, clipEnd(c), new Set([c.id]));
+            else resolveOverlaps(dest, c.id);
+          }
+          if (from.main && from !== dest) packTrack(from);
+          moved = c.start - orig.start;
+          const partners = ids.filter((id) => id !== clip.id);
+          if (partners.length) edit.moveClips(p, partners, moved, { overwrite: st.overwrite, copy });
+        });
+        tip(ev, `${copy ? "Copy · " : ""}${makeNew ? "New track · " : ""}${formatTime(Math.max(0, orig.start + moved), st.project.fps)}  ${fmtDelta(moved, st.project.fps)}`);
+      } else {
+        // A group keeps its shape: it moves in time and up or down whole rows.
+        const sn = snapEdges([span.start, span.end], dt, pts, tol);
+        dt = sn.dt;
+        snapped = sn.at;
+        if (lane?.dataset.trackId && lane.dataset.trackKind === kind) {
+          const row = rows.findIndex((t) => t.id === lane.dataset.trackId);
+          if (row >= 0 && fromRow >= 0) rowDelta = row - fromRow;
+        }
+        let applied = 0;
+        st.updateFromBase((p) => {
+          applied = edit.moveClips(p, ids, dt, { trackDelta: rowDelta, overwrite: st.overwrite, copy }).dt;
+        });
+        tip(ev, `${copy ? "Copy" : "Move"} ${ids.length} clips  ${fmtDelta(applied, st.project.fps)}`);
+      }
+      setSnapAt(snapped);
+    },
+    onEnd: (moved) => {
+      setSnapAt(null);
+      if (moved) useStore.getState().end();
+    },
+  });
+}
+
+function startTrim(e: React.PointerEvent, clip: Clip, side: "start" | "end", ripple: boolean) {
+  const s = useStore.getState();
+  const partners = clip.linkId ? companions(clip.id).filter((id) => id !== clip.id && findClip(s.project, id)?.clip.linkId === clip.linkId) : [];
+  const edge = side === "start" ? clip.start : clipEnd(clip);
+  const pts = edit.snapPoints(s.project, new Set([clip.id, ...partners]), s.time);
+  dragSession(e, {
+    cursor: "trimming",
+    threshold: 1,
+    onStart: () => useStore.getState().begin(),
+    onMove: (ev, dx) => {
+      const st = useStore.getState();
+      const tol = st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0;
+      const sn = snapEdges([edge], dx / st.zoom, pts, tol);
+      let applied = 0;
+      st.updateFromBase((p) => {
+        applied = edit.trimClip(p, clip.id, side, sn.dt, st.media, ripple);
+        for (const id of partners) edit.trimClip(p, id, side, applied, st.media, ripple);
+      });
+      setSnapAt(sn.at !== null && Math.abs(sn.dt - applied) < 1e-6 ? sn.at : null);
+      const now = findClip(useStore.getState().project, clip.id)?.clip;
+      tip(ev, now ? `${ripple ? "Ripple trim · " : ""}${formatTime(now.duration, st.project.fps)} long  ${fmtDelta(side === "end" ? applied : -applied, st.project.fps)}` : null);
+    },
+    onEnd: (moved) => {
+      setSnapAt(null);
+      if (moved) useStore.getState().end();
+    },
+  });
+}
+
+function startRoll(e: React.PointerEvent, clip: Clip, side: "start" | "end") {
+  const s = useStore.getState();
+  const f = findClip(s.project, clip.id)!;
+  const left = side === "end" ? clip : edit.prevTouching(f.track, clip);
+  if (!left || !edit.nextTouching(f.track, left)) {
+    s.toast("info", "Roll moves a cut between two clips that touch. Drag the edge where they meet.");
+    return;
   }
+  const cut = clipEnd(left);
+  const pts = edit.snapPoints(s.project, new Set([left.id]), s.time).filter((p) => Math.abs(p - cut) > 1e-6);
+  dragSession(e, {
+    cursor: "trimming",
+    threshold: 1,
+    onStart: () => useStore.getState().begin(),
+    onMove: (ev, dx) => {
+      const st = useStore.getState();
+      const sn = snapEdges([cut], dx / st.zoom, pts, st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0);
+      let applied = 0;
+      st.updateFromBase((p) => {
+        applied = edit.rollEdit(p, left.id, sn.dt, st.media);
+      });
+      setSnapAt(sn.at);
+      tip(ev, `Roll cut  ${fmtDelta(applied, st.project.fps)}`);
+    },
+    onEnd: (moved) => {
+      setSnapAt(null);
+      if (moved) useStore.getState().end();
+    },
+  });
+}
+
+function startSlip(e: React.PointerEvent, clip: Clip) {
+  if (clip.kind !== "video" && clip.kind !== "audio") {
+    useStore.getState().toast("info", "Slip works on video and audio clips.");
+    return;
+  }
+  const partners = companions(clip.id).filter((id) => id !== clip.id);
+  dragSession(e, {
+    cursor: "dragging",
+    onStart: () => useStore.getState().begin(),
+    onMove: (ev, dx) => {
+      const st = useStore.getState();
+      st.updateFromBase((p) => {
+        const applied = edit.slipClip(p, clip.id, dx / st.zoom, st.media);
+        for (const id of partners) edit.slipClip(p, id, applied, st.media);
+      });
+      const now = findClip(useStore.getState().project, clip.id)?.clip;
+      tip(ev, now ? `Slip · footage starts at ${formatTime(now.inPoint, st.project.fps)}` : null);
+    },
+    onEnd: (moved) => moved && useStore.getState().end(),
+  });
+}
+
+function startSlide(e: React.PointerEvent, clip: Clip) {
+  const s = useStore.getState();
+  const pts = edit.snapPoints(s.project, new Set([clip.id]), s.time);
+  dragSession(e, {
+    cursor: "dragging",
+    onStart: () => useStore.getState().begin(),
+    onMove: (ev, dx) => {
+      const st = useStore.getState();
+      const sn = snapEdges([clip.start, clipEnd(clip)], dx / st.zoom, pts, st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0);
+      let applied = 0;
+      st.updateFromBase((p) => {
+        applied = edit.slideClip(p, clip.id, sn.dt, st.media);
+      });
+      setSnapAt(sn.at);
+      tip(ev, `Slide  ${fmtDelta(applied, st.project.fps)}`);
+    },
+    onEnd: (moved) => {
+      setSnapAt(null);
+      if (moved) useStore.getState().end();
+    },
+  });
+}
+
+/** Handles at the top corners of a selected clip: drag them inward to fade in and out. */
+function FadeHandles({ clip, zoom }: { clip: Clip; zoom: number }) {
+  const grab = (side: "in" | "out") => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const v0 = side === "in" ? clip.fadeIn : clip.fadeOut;
+    dragSession(e, {
+      threshold: 1,
+      cursor: "trimming",
+      onStart: () => useStore.getState().begin(),
+      onMove: (ev, dx) => {
+        const st = useStore.getState();
+        const v = clamp(v0 + (side === "in" ? dx : -dx) / st.zoom, 0, clip.duration);
+        st.updateFromBase((p) => {
+          const c = findClip(p, clip.id)?.clip;
+          if (!c) return;
+          if (side === "in") c.fadeIn = v;
+          else c.fadeOut = v;
+          edit.clampFades(c);
+        });
+        tip(ev, `Fade ${side} ${v.toFixed(2)} s`);
+      },
+      onEnd: (moved) => moved && useStore.getState().end(),
+    });
+  };
+  return (
+    <>
+      <span className="fade-handle in" style={{ left: clip.fadeIn * zoom }} onPointerDown={grab("in")} data-tip="Drag right to fade in" aria-hidden="true" />
+      <span className="fade-handle out" style={{ right: clip.fadeOut * zoom }} onPointerDown={grab("out")} data-tip="Drag left to fade out" aria-hidden="true" />
+    </>
+  );
+}
+
+/** Volume line on a selected audio clip: drag it up or down. */
+function VolumeLine({ clip, height }: { clip: Clip; height: number }) {
+  const top = 4 + (1 - clamp(clip.volume, 0, 2) / 2) * (height - 8);
+  return (
+    <span
+      className="volume-line"
+      style={{ top }}
+      data-tip={`Volume ${Math.round(clip.volume * 100)}%\nDrag up or down`}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        const v0 = clip.volume;
+        dragSession(e, {
+          threshold: 1,
+          cursor: "resizing-row",
+          onStart: () => useStore.getState().begin(),
+          onMove: (ev, _dx, dy) => {
+            const v = Math.round(clamp(v0 - (dy / (height - 8)) * 2, 0, 2) * 100) / 100;
+            useStore.getState().updateFromBase((p) => {
+              const c = findClip(p, clip.id)?.clip;
+              if (c) c.volume = v;
+            });
+            tip(ev, `Volume ${Math.round(v * 100)}%`);
+          },
+          onEnd: (moved) => moved && useStore.getState().end(),
+        });
+      }}
+    />
+  );
 }
 
 /** Only the visible part of a clip gets thumbnail tiles, so long clips at high zoom stay cheap. */
@@ -641,17 +1394,21 @@ function Thumbnails({ clip, media, zoom, height, vp, x }: { clip: Clip; media: M
       />,
     );
   }
-  return <div className="thumbs">{tiles}</div>;
+  return (
+    <div className="thumbs" style={{ height }}>
+      {tiles}
+    </div>
+  );
 }
 
-function WaveformView({ clip, media, zoom, height, vp, x }: { clip: Clip; media: Media; zoom: number; height: number; vp: Viewport; x: number }) {
+function WaveformView({ clip, media, zoom, height, top, vp, x, strip }: { clip: Clip; media: Media; zoom: number; height: number; top: number; vp: Viewport; x: number; strip?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const w = clip.duration * zoom;
-  const from = Math.max(0, vp.left - x - 100);
+  const from = Math.max(0, Math.floor(vp.left - x - 100));
   const to = Math.min(w, vp.left + vp.width - x + 100);
   const cw = Math.max(1, Math.floor(to - from));
   const peaks = media.waveform!;
-  const key = useMemo(() => `${from}|${cw}|${zoom}|${clip.inPoint}|${clip.speed}|${clip.volume}|${height}`, [from, cw, zoom, clip.inPoint, clip.speed, clip.volume, height]);
+  const key = useMemo(() => `${from}|${cw}|${zoom}|${clip.inPoint}|${clip.speed}|${clip.volume}|${height}|${peaks.peaks.length}`, [from, cw, zoom, clip.inPoint, clip.speed, clip.volume, height, peaks.peaks.length]);
 
   useEffect(() => {
     const c = ref.current;
@@ -664,8 +1421,8 @@ function WaveformView({ clip, media, zoom, height, vp, x }: { clip: Clip; media:
     ctx.clearRect(0, 0, cw, height);
     ctx.fillStyle = getComputedStyle(c).color;
     const pps = peaks.peaksPerSecond;
-    const mid = height / 2 + 6;
-    const amp = (height - 16) / 2;
+    const mid = strip ? height / 2 : height / 2 + 7;
+    const amp = strip ? height / 2 - 1 : (height - 18) / 2;
     const gain = Math.min(2, clip.volume);
     for (let px = 0; px < cw; px++) {
       const t0 = clip.inPoint + ((from + px) / zoom) * clip.speed;
@@ -678,8 +1435,10 @@ function WaveformView({ clip, media, zoom, height, vp, x }: { clip: Clip; media:
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (to <= from) return null;
-  return <canvas ref={ref} className="wave" style={{ left: from, width: cw, height }} aria-hidden="true" />;
+  return <canvas ref={ref} className={`wave${strip ? " strip" : ""}`} style={{ left: from, top, width: cw, height }} aria-hidden="true" />;
 }
+
+/* ================================================================== guides */
 
 function SnapLine({ zoom }: { zoom: number }) {
   const at = useStore((s) => s.snapAt);
@@ -687,26 +1446,46 @@ function SnapLine({ zoom }: { zoom: number }) {
   return <div className="snap-line" style={{ left: HEAD_W + at * zoom }} aria-hidden="true" />;
 }
 
+function OsDropGuide({ zoom }: { zoom: number }) {
+  const drop = useStore((s) => s.osDrop);
+  if (!drop) return null;
+  return (
+    <div className="os-drop-line" style={{ left: HEAD_W + drop.t * zoom }} aria-hidden="true">
+      <span>{drop.count > 1 ? `Drop ${drop.count} files here` : "Drop here"}</span>
+    </div>
+  );
+}
+
+function DragTipView() {
+  const t = useStore((s) => s.dragTip);
+  if (!t) return null;
+  return (
+    <div className="drag-tip" style={{ left: t.x + 14, top: t.y + 18 }} role="status">
+      {t.text}
+    </div>
+  );
+}
+
 function Playhead({ zoom }: { zoom: number }) {
   const time = useStore((s) => s.time);
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    const el = e.currentTarget;
-    el.setPointerCapture(e.pointerId);
-    const ruler = el.closest(".timeline-content")!.querySelector(".ruler")!;
-    const s = useStore.getState();
-    s.setPlaying(false);
-    const move = (ev: PointerEvent) => s.setTime((ev.clientX - ruler.getBoundingClientRect().left) / useStore.getState().zoom);
-    const up = () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
+    useStore.getState().setPlaying(false);
+    dragSession(e, {
+      threshold: 0,
+      cursor: "trimming",
+      onMove: (ev) => {
+        const st = useStore.getState();
+        let t = timeAtX(ev.clientX);
+        // While scrubbing, the playhead sticks to cuts and markers.
+        if (st.snap && !ev.ctrlKey) t = edit.nearest(t, edit.snapPoints(st.project, new Set(), -1), SNAP_PX / st.zoom) ?? t;
+        st.setTime(t);
+      },
+    });
   };
   return (
     <div className="playhead" style={{ transform: `translateX(${HEAD_W + time * zoom}px)` }}>
-      <div className="playhead-grip" onPointerDown={onPointerDown} aria-hidden="true" />
+      <div className="playhead-grip" onPointerDown={onPointerDown} data-tip="Drag to scrub" aria-hidden="true" />
     </div>
   );
 }

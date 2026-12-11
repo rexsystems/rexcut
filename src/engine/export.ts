@@ -1,5 +1,6 @@
 import type { Clip, KeyProp, Keyframe, Media, Project } from "../types";
 import { clipHandles, cutBefore, overlaps, projectDuration } from "../lib/timeline";
+import { audible } from "../lib/edit";
 import { textToPng } from "./draw";
 import { KEY_PROPS, keysOf, maxScale, propAt } from "../lib/keyframes";
 import { POP, popAlpha, popScale, stateChanges, type TextState } from "../lib/textAnim";
@@ -70,7 +71,7 @@ export const CODECS: { id: Codec; label: string; ext: string; note: string }[] =
 export function audioClips(p: Project, media: Record<string, Media>) {
   const audio: unknown[] = [];
   for (const track of p.tracks) {
-    if (track.muted) continue;
+    if (!audible(p, track)) continue;
     for (const c of track.clips) {
       const m = c.mediaId ? media[c.mediaId] : undefined;
       if (m && !m.missing && m.hasAudio && (c.kind === "video" || c.kind === "audio") && c.volume > 0) {

@@ -255,3 +255,120 @@ export const BrandMark = () => (
     <rect x="577" y="310" width="38" height="450" rx="19" fill="#ff6b3d" />
   </svg>
 );
+
+/* Timeline tools and track controls. */
+export const IconPointer = () => (
+  <Svg>
+    <path d="M3.5 2.5 12 8.2l-3.9.8 2.3 4.3-1.6.8-2.3-4.3L3.5 12.5z" />
+  </Svg>
+);
+export const IconRazor = () => (
+  <Svg>
+    <path d="M10.5 1.5 4 8l1.6 1.6M11.5 5.5 5.6 9.6M5.6 9.6 3 14.5M5.6 9.6l2.8 2.8" />
+    <circle cx="10.8" cy="11.8" r="2" />
+  </Svg>
+);
+export const IconRipple = () => (
+  <Svg>
+    <path d="M2 4h5v8H2M9 4h5v8H9M7 8h2M11 6.5 12.5 8 11 9.5" />
+  </Svg>
+);
+export const IconRoll = () => (
+  <Svg>
+    <path d="M1.5 4h5.5v8H1.5M14.5 4H9v8h5.5M8 2v12M5 8H3M11 8h2" />
+  </Svg>
+);
+export const IconSlip = () => (
+  <Svg>
+    <path d="M4 3.5h8v9H4zM2.5 8h11M5 6.5 3.5 8 5 9.5M11 6.5 12.5 8 11 9.5" />
+  </Svg>
+);
+export const IconSlide = () => (
+  <Svg>
+    <path d="M1.5 5h3v6h-3M14.5 5h-3v6h3M6 3.5h4v9H6M7 8h2" />
+  </Svg>
+);
+export const IconMagnet = () => (
+  <Svg>
+    <path d="M3.5 2.5v5a4.5 4.5 0 0 0 9 0v-5h-3v5a1.5 1.5 0 0 1-3 0v-5zM3.5 5h3M9.5 5h3" />
+  </Svg>
+);
+export const IconLink = () => (
+  <Svg>
+    <path d="M6.8 9.2a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.9.9M9.2 6.8a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.9-.9" />
+  </Svg>
+);
+export const IconUnlink = () => (
+  <Svg>
+    <path d="M9.5 4.2l.8-.8a2.6 2.6 0 0 1 3.7 3.7l-.8.8M6.5 11.8l-.8.8a2.6 2.6 0 0 1-3.7-3.7l.8-.8M2 2l12 12" />
+  </Svg>
+);
+export const IconLock = () => (
+  <Svg>
+    <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+  </Svg>
+);
+export const IconUnlock = () => (
+  <Svg>
+    <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1" />
+  </Svg>
+);
+export const IconMarker = () => (
+  <Svg>
+    <path d="M4 2.5h8v7.5L8 13.5 4 10z" />
+  </Svg>
+);
+export const IconHeadphones = () => (
+  <Svg>
+    <path d="M2.5 10V8a5.5 5.5 0 0 1 11 0v2M2.5 10h2.5v3.5H2.5zM11 10h2.5v3.5H11z" />
+  </Svg>
+);
+export const IconGrip = () => (
+  <Svg>
+    <path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" strokeWidth="2.2" />
+  </Svg>
+);
+export const IconLoop = () => (
+  <Svg>
+    <path d="M2.5 7.5V7a3 3 0 0 1 3-3H12M10 2l2 2-2 2M13.5 8.5V9a3 3 0 0 1-3 3H4M6 14l-2-2 2-2" />
+  </Svg>
+);
+export const IconRange = () => (
+  <Svg>
+    <path d="M3 3v10M13 3v10M3 8h10M5.5 6 3 8l2.5 2M10.5 6 13 8l-2.5 2" />
+  </Svg>
+);
+export const IconGap = () => (
+  <Svg>
+    <path d="M1.5 4h4v8h-4M14.5 4h-4v8h4M7 8h2M6.5 6 8 8 6.5 10M9.5 6 8 8l1.5 2" />
+  </Svg>
+);
+export const IconSpeed = () => (
+  <Svg>
+    <path d="M2.5 11a5.5 5.5 0 1 1 11 0M8 11l2.8-3.3M8 11h.01" />
+  </Svg>
+);
+export const IconFit = () => (
+  <Svg>
+    <path d="M2 5V2.5h3M14 5V2.5h-3M2 11v2.5h3M14 11v2.5h-3M5 8h6M6.5 6.5 5 8l1.5 1.5M9.5 6.5 11 8l-1.5 1.5" />
+  </Svg>
+);
+export const IconOverwrite = () => (
+  <Svg>
+    <path d="M2 5h12v6H2zM6 3v10" />
+    <path d="M2 5l4 6M6 5l-4 6" strokeWidth="1" />
+  </Svg>
+);
+export const IconChevronDown = () => (
+  <Svg>
+    <path d="M4 6l4 4 4-4" />
+  </Svg>
+);
+
+export const IconChevronUp = () => (
+  <Svg>
+    <path d="M4 10l4-4 4 4" />
+  </Svg>
+);

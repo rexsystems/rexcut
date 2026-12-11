@@ -15,11 +15,11 @@ import {
   packTrack,
   projectDuration,
   resolveOverlaps,
-  splitClip,
   trackKindFor,
 } from "./lib/timeline";
 import { clamp, uid } from "./lib/time";
 import { shiftKeys } from "./lib/keyframes";
+import * as edit from "./lib/edit";
 
 export interface ClipboardItem {
   clip: Clip;
@@ -29,6 +29,31 @@ export interface ClipboardItem {
 export interface MenuState {
   x: number;
   y: number;
+  /** What was right-clicked: the selected clips (default), empty lane space, a track header, a marker or the ruler. */
+  kind?: "clips" | "lane" | "track" | "marker" | "ruler" | "addTrack";
+  trackId?: string;
+  markerId?: string;
+  /** Timeline time under the pointer. */
+  t?: number;
+}
+
+/** Timeline editing tools, as in desktop editors. */
+export type Tool = "select" | "razor" | "ripple" | "roll" | "slip" | "slide";
+
+export const TOOLS: { id: Tool; name: string; key: string; hint: string }[] = [
+  { id: "select", name: "Select", key: "V", hint: "Pick, move and trim clips. Drag empty space to select several." },
+  { id: "razor", name: "Razor", key: "C", hint: "Click a clip to cut it there. Shift+click cuts every track." },
+  { id: "ripple", name: "Ripple", key: "B", hint: "Trim an edge and move everything after it, so no gap is left." },
+  { id: "roll", name: "Roll", key: "N", hint: "Drag the cut between two clips: one gets longer, the other shorter." },
+  { id: "slip", name: "Slip", key: "Y", hint: "Drag a clip to show another part of its footage in the same place." },
+  { id: "slide", name: "Slide", key: "U", hint: "Drag a clip between its neighbours; they shorten and lengthen to fit." },
+];
+
+/** What a drag on the timeline is doing, shown as a small label by the pointer. */
+export interface DragTip {
+  x: number;
+  y: number;
+  text: string;
 }
 
 export interface Toast {
@@ -99,6 +124,23 @@ interface State {
   snapAt: number | null;
   /** Text styles the user saved, newest first. Kept across projects. */
   textPresets: TextPreset[];
+  /** Timeline tool in use. */
+  tool: Tool;
+  /** Playback speed and direction: 1 is normal, 2 double, -1 backwards (J/K/L). */
+  rate: number;
+  /** Snap edges to clips, the playhead and markers while dragging. */
+  snap: boolean;
+  /** Moved clips cut away what they land on instead of pushing it later. */
+  overwrite: boolean;
+  /** Clicking a clip also selects the clips linked to it. */
+  linkedSelection: boolean;
+  /** Play the in–out range over and over. */
+  loop: boolean;
+  /** Where files dragged in from the computer would land, for the drop guide. */
+  osDrop: { trackId: string | null; t: number; count: number } | null;
+  dragTip: DragTip | null;
+  /** A track or marker whose name is being typed in place. */
+  renaming: { kind: "track" | "marker"; id: string } | null;
 }
 
 interface Actions {
@@ -145,6 +187,39 @@ interface Actions {
   deleteSelected: () => void;
   duplicateSelected: () => void;
   select: (ids: string[], additive?: boolean) => void;
+  setTool: (t: Tool) => void;
+  /** J/K/L: -1 plays backwards faster each press, 1 forwards faster, 0 stops. */
+  shuttle: (dir: -1 | 0 | 1) => void;
+  rippleDeleteSelected: () => void;
+  closeGapAt: (trackId: string, t: number) => boolean;
+  closeAllGaps: (trackId: string) => void;
+  /** Cuts every unlocked track at the playhead. */
+  splitAll: () => void;
+  /** Cuts a clip at a time (razor tool). With `all`, every track under that time is cut. */
+  razorAt: (clipId: string, t: number, all: boolean) => void;
+  linkSelected: () => void;
+  unlinkSelected: () => void;
+  setSpeed: (ids: string[], speed: number) => void;
+  setClipColor: (ids: string[], color: string | undefined) => void;
+  /** Moves the selected free-track clips by dt seconds (Alt+arrows). */
+  nudgeSelected: (dt: number) => void;
+  selectAfter: (t: number, trackId?: string) => void;
+  addMarker: (t?: number) => void;
+  patchMarker: (id: string, patch: { t?: number; label?: string; color?: string }) => void;
+  removeMarker: (id: string) => void;
+  clearMarkers: () => void;
+  jumpMarker: (dir: 1 | -1) => void;
+  /** Sets the in (start) or out (end) point at the playhead. */
+  markRange: (side: "start" | "end", t?: number) => void;
+  /** In and out around the selected clips. */
+  markSelection: () => void;
+  clearRange: () => void;
+  addTrack: (kind: TrackKind, at?: number) => void;
+  deleteTrack: (id: string) => void;
+  moveTrack: (id: string, to: number) => void;
+  patchTrack: (id: string, patch: Partial<Pick<Track, "name" | "locked" | "solo" | "muted" | "hidden" | "height">>, history?: boolean) => void;
+  /** Places library items one after another from a time on a track (drops from the library or the computer). */
+  placeMedia: (ids: string[], at: { trackId?: string | null; start: number }) => void;
   setTime: (t: number) => void;
   setPlaying: (v: boolean) => void;
   setZoom: (z: number) => void;
@@ -176,26 +251,13 @@ function trackFor(p: Project, kind: TrackKind, preferMain: boolean): Track {
   return t;
 }
 
-/** Text tracks go on top, overlays above the main track, audio below it. */
-function insertTrack(p: Project, t: Track) {
-  if (t.kind === "audio") {
-    p.tracks.push(t);
-    return;
-  }
-  if (t.kind === "text") {
-    p.tracks.unshift(t);
-    return;
-  }
-  const mainIdx = p.tracks.findIndex((x) => x.main);
-  const firstVisual = p.tracks.findIndex((x) => x.kind === "visual");
-  p.tracks.splice(firstVisual >= 0 ? firstVisual : Math.max(0, mainIdx), 0, t);
-}
+const insertTrack = (p: Project, t: Track) => edit.insertTrack(p, t);
 
 function normalize(p: Project) {
   // Drop empty tracks, but always keep the main track and one audio track as drop targets.
   let audioKept = false;
   p.tracks = p.tracks.filter((t) => {
-    if (t.main || t.clips.length > 0) return true;
+    if (t.main || t.keep || t.clips.length > 0) return true;
     if (t.kind === "audio" && !audioKept && !p.tracks.some((x) => x.kind === "audio" && x.clips.length > 0)) {
       audioKept = true;
       return true;
@@ -237,6 +299,15 @@ export const useStore = create<Store>((set, get) => ({
   helpOpen: false,
   snapAt: null,
   textPresets: loadTextPresets(),
+  tool: "select",
+  rate: 1,
+  snap: true,
+  overwrite: false,
+  linkedSelection: true,
+  loop: false,
+  osDrop: null,
+  dragTip: null,
+  renaming: null,
 
   update(recipe, opts) {
     const s = get();
@@ -383,16 +454,9 @@ export const useStore = create<Store>((set, get) => ({
       get().toast("info", "Move the playhead over a clip to split it.");
       return;
     }
-    const newSel: string[] = [];
+    let newSel: string[] = [];
     get().update((p) => {
-      for (const id of targets) {
-        const f = findClip(p, id);
-        if (!f) continue;
-        const parts = splitClip(f.clip, t);
-        if (!parts) continue;
-        f.track.clips.splice(f.index, 1, parts[0], parts[1]);
-        newSel.push(parts[1].id);
-      }
+      newSel = edit.splitClipsAt(p, s.linkedSelection ? edit.withLinked(p, targets) : targets, t);
     });
     set({ selection: newSel });
   },
@@ -501,6 +565,9 @@ export const useStore = create<Store>((set, get) => ({
         fadeOut: v.fadeOut,
       };
       v.volume = 0;
+      const link = uid("l");
+      v.linkId = link;
+      a.linkId = link;
       let track = p.tracks.find((t) => t.kind === "audio" && !collides(t, a.start, a.duration));
       if (!track) {
         track = newTrack("audio");
@@ -686,13 +753,255 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   select(ids, additive) {
-    if (!additive) return set({ selection: ids });
-    const cur = new Set(get().selection);
-    for (const id of ids) {
-      if (cur.has(id)) cur.delete(id);
+    const s = get();
+    // Clips on locked tracks can't be picked; linked clips come along unless linked selection is off.
+    const free = ids.filter((id) => {
+      const f = findClip(s.project, id);
+      return f && !f.track.locked;
+    });
+    const picked = s.linkedSelection ? edit.withLinked(s.project, free) : free;
+    if (!additive) return set({ selection: picked });
+    const cur = new Set(s.selection);
+    const turnOff = free.length > 0 && free.every((id) => cur.has(id));
+    for (const id of picked) {
+      if (turnOff) cur.delete(id);
       else cur.add(id);
     }
     set({ selection: [...cur] });
+  },
+
+  setTool(tool) {
+    set({ tool });
+  },
+
+  shuttle(dir) {
+    const s = get();
+    if (dir === 0) return set({ playing: false, rate: 1 });
+    const cur = s.playing ? s.rate : 0;
+    // Same direction speeds up (1, 2, 4, 8); the other direction starts again at normal speed.
+    const rate = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
+    set({ rate, playing: true });
+  },
+
+  rippleDeleteSelected() {
+    const s = get();
+    if (!s.selection.length) return;
+    get().update((p) => edit.rippleDelete(p, s.selection));
+    set({ selection: [] });
+  },
+
+  closeGapAt(trackId, t) {
+    const track = get().project.tracks.find((x) => x.id === trackId);
+    if (!track || track.locked || !edit.gapAt(track, t)) return false;
+    get().update((p) => {
+      const tr = p.tracks.find((x) => x.id === trackId);
+      if (tr) edit.closeGap(tr, t);
+    });
+    return true;
+  },
+
+  closeAllGaps(trackId) {
+    get().update((p) => {
+      const tr = p.tracks.find((x) => x.id === trackId);
+      if (tr && !tr.main && !tr.locked) edit.closeAllGaps(tr);
+    });
+  },
+
+  splitAll() {
+    const s = get();
+    const ids = edit.clipsAt(s.project, s.time);
+    if (!ids.length) {
+      get().toast("info", "Nothing under the playhead to cut.");
+      return;
+    }
+    let right: string[] = [];
+    get().update((p) => {
+      right = edit.splitClipsAt(p, ids, s.time);
+    });
+    set({ selection: right });
+  },
+
+  razorAt(clipId, t, all) {
+    const s = get();
+    const ids = all ? edit.clipsAt(s.project, t) : s.linkedSelection ? edit.withLinked(s.project, [clipId]) : [clipId];
+    let right: string[] = [];
+    get().update((p) => {
+      right = edit.splitClipsAt(p, ids, t);
+    });
+    if (right.length) set({ selection: right });
+  },
+
+  linkSelected() {
+    const s = get();
+    if (s.selection.length < 2) return get().toast("info", "Select two or more clips to link them.");
+    get().update((p) => void edit.linkClips(p, s.selection));
+    get().toast("info", `Linked ${s.selection.length} clips. They now move and cut together.`);
+  },
+
+  unlinkSelected() {
+    const s = get();
+    get().update((p) => void edit.unlinkClips(p, s.selection));
+  },
+
+  setSpeed(ids, speed) {
+    const media = get().media;
+    get().update((p) => {
+      for (const id of ids) edit.setClipSpeed(p, id, speed, media);
+    });
+  },
+
+  setClipColor(ids, color) {
+    const set_ = new Set(ids);
+    get().update((p) => {
+      for (const t of p.tracks)
+        for (const c of t.clips)
+          if (set_.has(c.id)) {
+            if (color) c.color = color;
+            else delete c.color;
+          }
+    });
+  },
+
+  nudgeSelected(dt) {
+    const s = get();
+    if (!s.selection.length) return;
+    get().update((p) => void edit.moveClips(p, s.selection, dt, { overwrite: s.overwrite }));
+  },
+
+  selectAfter(t, trackId) {
+    set({ selection: edit.clipsAfter(get().project, t, trackId) });
+  },
+
+  addMarker(t) {
+    const at = t ?? get().time;
+    get().update((p) => void edit.addMarker(p, at, "", edit.MARKER_COLORS[(p.markers?.length ?? 0) % edit.MARKER_COLORS.length]));
+  },
+
+  patchMarker(id, patch) {
+    get().update((p) => {
+      const m = p.markers?.find((x) => x.id === id);
+      if (!m) return;
+      Object.assign(m, patch);
+      if (patch.t !== undefined) m.t = Math.max(0, patch.t);
+      p.markers!.sort((a, b) => a.t - b.t);
+    });
+  },
+
+  removeMarker(id) {
+    get().update((p) => {
+      p.markers = (p.markers ?? []).filter((m) => m.id !== id);
+    });
+  },
+
+  clearMarkers() {
+    get().update((p) => {
+      p.markers = [];
+    });
+  },
+
+  jumpMarker(dir) {
+    const s = get();
+    const m = edit.markerNear(s.project, s.time, dir);
+    if (m) {
+      s.setPlaying(false);
+      set({ time: m.t });
+    } else get().toast("info", dir > 0 ? "No marker after the playhead. Press M to add one." : "No marker before the playhead.");
+  },
+
+  markRange(side, t) {
+    const s = get();
+    const at = t ?? s.time;
+    const cur = s.project.range ?? { start: 0, end: Math.max(projectDuration(s.project), at) };
+    const next = side === "start" ? { start: at, end: Math.max(cur.end, at + MIN_CLIP) } : { start: Math.min(cur.start, at - MIN_CLIP), end: at };
+    get().update((p) => {
+      p.range = edit.cleanRange(next);
+    });
+  },
+
+  markSelection() {
+    const s = get();
+    const span = edit.spanOf(s.project, s.selection);
+    if (!span) return get().toast("info", "Select clips first, then press X to mark them.");
+    get().update((p) => {
+      p.range = span;
+    });
+  },
+
+  clearRange() {
+    if (!get().project.range) return;
+    get().update((p) => {
+      p.range = null;
+    });
+  },
+
+  addTrack(kind, at) {
+    get().update((p) => void edit.addTrack(p, kind, at));
+  },
+
+  deleteTrack(id) {
+    const s = get();
+    const t = s.project.tracks.find((x) => x.id === id);
+    if (!t) return;
+    if (t.main) return get().toast("info", "The main track can't be removed.");
+    const gone = new Set(t.clips.map((c) => c.id));
+    get().update((p) => void edit.deleteTrack(p, id));
+    set({ selection: get().selection.filter((x) => !gone.has(x)) });
+  },
+
+  moveTrack(id, to) {
+    get().update((p) => void edit.moveTrack(p, id, to));
+  },
+
+  patchTrack(id, patch, history = true) {
+    get().update(
+      (p) => {
+        const t = p.tracks.find((x) => x.id === id);
+        if (!t) return;
+        Object.assign(t, patch);
+        // A named or locked track is one the user cares about: keep it even when it empties.
+        if (patch.name || patch.locked) t.keep = true;
+      },
+      { history },
+    );
+    if (patch.locked) {
+      const t = get().project.tracks.find((x) => x.id === id);
+      const gone = new Set(t?.clips.map((c) => c.id));
+      set({ selection: get().selection.filter((x) => !gone.has(x)) });
+    }
+  },
+
+  placeMedia(ids, at) {
+    const s = get();
+    const list = ids.map((id) => s.media[id]).filter((m): m is Media => !!m && !m.missing);
+    if (!list.length) return;
+    const added: string[] = [];
+    get().update((p) => {
+      let cursor = Math.max(0, at.start);
+      let mainAt = cursor;
+      for (const m of list) {
+        const clip = clipFromMedia(m, cursor);
+        const kind = trackKindFor(clip.kind);
+        let track = at.trackId ? p.tracks.find((t) => t.id === at.trackId && t.kind === kind && !t.locked) : undefined;
+        track ??= kind === "visual" && !at.trackId ? p.tracks.find((t) => t.main) : undefined;
+        track ??= p.tracks.find((t) => t.kind === kind && !t.main && !t.locked && !collides(t, cursor, clip.duration));
+        if (!track) {
+          track = newTrack(kind);
+          insertTrack(p, track);
+        }
+        if (track.main) {
+          edit.insertOnMain(track, clip, mainAt);
+          mainAt = clip.start + clip.duration + 1e-3;
+        } else {
+          clip.start = cursor;
+          track.clips.push(clip);
+          if (s.overwrite) edit.overwriteRange(track, clip.start, clip.start + clip.duration, new Set([clip.id]));
+          else if (collides(track, clip.start, clip.duration, clip.id)) resolveOverlaps(track, clip.id);
+          cursor = clip.start + clip.duration;
+        }
+        added.push(clip.id);
+      }
+    });
+    set({ selection: added });
   },
 
   setTime(t) {
@@ -700,7 +1009,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setPlaying(v) {
-    set({ playing: v });
+    set({ playing: v, rate: 1 });
   },
 
   setZoom(z) {
