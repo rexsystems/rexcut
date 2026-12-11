@@ -82,6 +82,18 @@ Render an export request without the UI, useful for automation and bug reports:
 rexcut render request.json
 ```
 
+## Releasing
+
+Releases are automatic. Raise the version and push to main:
+
+```sh
+pnpm bump 0.3.0     # sets the version in package.json, tauri.conf.json and Cargo
+# add a "## 0.3.0" section to CHANGELOG.md for the release notes
+git commit -am "chore(release): 0.3.0" && git push
+```
+
+When main has a version that has no release yet, the Release workflow runs the tests, builds the installers on Linux, Windows and macOS with FFmpeg bundled, and publishes them on GitHub Releases under a `v0.3.0` tag, with a `SHA256SUMS.txt` file and that version's changelog as the notes. If any build or test fails, nothing is published. Pushing a `v*` tag, or "Run workflow" on the Actions page, does the same.
+
 ## How it works
 
 ```
@@ -100,7 +112,7 @@ src-tauri/src/
 
 ## Platform notes
 
-- Windows, macOS and Linux are supported.
+- Windows, macOS 10.15 or later, and Linux are supported. The macOS release is built for Apple silicon.
 - iOS and Android are not supported yet. Mobile systems do not allow starting FFmpeg as a separate program, so a mobile version needs FFmpeg linked in as a library first.
 
 ## Roadmap

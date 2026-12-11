@@ -1,7 +1,7 @@
 {
   "name": "rexcut",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "build": "tsc -b && vite build",
     "tauri": "tauri",
     "ffmpeg:fetch": "node scripts/fetch-ffmpeg.mjs",
-    "dist": "node scripts/fetch-ffmpeg.mjs && tauri build --config src-tauri/tauri.bundle.json"
+    "dist": "node scripts/fetch-ffmpeg.mjs && tauri build --config src-tauri/tauri.bundle.json",
+    "bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.12.5",

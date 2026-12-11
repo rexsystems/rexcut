@@ -1,6 +1,6 @@
 [package]
 name = "rexcut"
-version = "0.1.0"
+version = "0.2.0"
 description = "RexCut: a fast, simple, open-source video editor"
 license = "AGPL-3.0-or-later"
 edition = "2024"
