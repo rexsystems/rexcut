@@ -114,7 +114,7 @@ jobs:
           tag="v$VERSION"
           files=$(find dist -type f | sort)
           echo "$files"
-          (cd dist && find . -type f -printf '%P\n' | sort | xargs -d '\n' sha256sum) > SHA256SUMS.txt
+          (cd dist && find . -type f -printf '%P\n' | sort | xargs -d '\n' sha256sum) | sed 's#  .*/#  #' > SHA256SUMS.txt
           cat SHA256SUMS.txt
           awk -v v="$VERSION" '
             $0 == "## " v { on = 1; next }
