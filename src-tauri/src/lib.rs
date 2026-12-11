@@ -44,8 +44,14 @@ impl AppState {
 #[tauri::command]
 async fn ffmpeg_status(state: State<'_, AppState>) -> Result<FfmpegStatus, String> {
     Ok(match state.ffmpeg().await {
-        Ok(ff) => FfmpegStatus { found: true, version: ff.version.clone(), path: ff.ffmpeg.to_string_lossy().into(), error: None },
-        Err(e) => FfmpegStatus { found: false, version: String::new(), path: String::new(), error: Some(e) },
+        Ok(ff) => FfmpegStatus {
+            found: true,
+            version: ff.version.clone(),
+            path: ff.ffmpeg.to_string_lossy().into(),
+            bundled: ffmpeg::is_bundled(&ff.ffmpeg),
+            error: None,
+        },
+        Err(e) => FfmpegStatus { found: false, version: String::new(), path: String::new(), bundled: false, error: Some(e) },
     })
 }
 

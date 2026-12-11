@@ -41,15 +41,17 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 | Ctrl + mouse wheel, + / - | Zoom the timeline |
 | ? | All shortcuts, and replay the tour |
 
-## Install FFmpeg
+## FFmpeg
 
-RexCut needs FFmpeg at runtime: 6 or newer is recommended (7+ best), and 4.4 (Ubuntu 22.04) works.
+The installers come with FFmpeg built in, so there is nothing else to install. The bundled copy is a GPL build ([BtbN](https://github.com/BtbN/FFmpeg-Builds) on Windows and Linux, [Martin Riedl's builds](https://ffmpeg.martin-riedl.de) on macOS) with the hardware encoders included; its license is installed next to it as `FFMPEG-LICENSE.txt`. It is installed as `rexcut-ffmpeg` and `rexcut-ffprobe` so it never clashes with a system FFmpeg.
+
+To use a different FFmpeg, point `REXCUT_FFMPEG_DIR` at its folder. When you build from source without bundling, RexCut uses the FFmpeg on your system: 6 or newer is recommended (7+ best), and 4.4 (Ubuntu 22.04) works.
 
 - **Windows**: `winget install ffmpeg`
 - **macOS**: `brew install ffmpeg`
 - **Linux**: your package manager, for example `sudo dnf install ffmpeg` or `sudo apt install ffmpeg`
 
-RexCut looks for `ffmpeg` and `ffprobe` in this order: the folder in the `REXCUT_FFMPEG_DIR` environment variable, next to the RexCut executable, then your `PATH`.
+RexCut looks for `ffmpeg` and `ffprobe` in this order: the folder in the `REXCUT_FFMPEG_DIR` environment variable, next to the RexCut executable (the bundled `rexcut-ffmpeg` first), then your `PATH`.
 
 ## Build from source
 
@@ -58,7 +60,8 @@ Requirements: Rust (stable), Node.js 20+, pnpm, and the [Tauri system dependenci
 ```sh
 pnpm install
 pnpm tauri dev      # run in development
-pnpm tauri build    # installers in src-tauri/target/release/bundle
+pnpm tauri build    # installers in src-tauri/target/release/bundle, using the system FFmpeg
+pnpm dist           # the same, with FFmpeg downloaded and bundled (what the releases use)
 ```
 
 `pnpm dev` alone opens the interface in a normal browser at http://localhost:1420. Projects are then kept in the browser's storage, so you can try the timeline, text, tour and layout without the desktop shell; importing media and exporting need the desktop app.
@@ -100,7 +103,6 @@ src-tauri/src/
 
 - Transitions between clips (cross-dissolve, wipes)
 - Keyframe animation for position, scale and opacity
-- Bundling FFmpeg inside the installers
 - Auto captions
 - Translations
 
@@ -108,4 +110,4 @@ src-tauri/src/
 
 RexCut is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
 
-FFmpeg is a separate program, licensed under the LGPL or GPL depending on how it was built.
+FFmpeg is a separate program, licensed under the LGPL or GPL depending on how it was built. The copy bundled with the installers is a GPL build.

@@ -128,7 +128,7 @@ function FfmpegBanner() {
   if (!ff || ff.found) return null;
   return (
     <div className="banner error" role="alert">
-      FFmpeg was not found, so RexCut cannot read or export media. Install FFmpeg 6 or newer (<code>winget install ffmpeg</code>, <code>brew install ffmpeg</code>, or your Linux package manager), or set <code>REXCUT_FFMPEG_DIR</code>, then restart.
+      FFmpeg was not found, so RexCut cannot read or export media. RexCut's installers include it. If you built RexCut yourself, run <code>pnpm ffmpeg:fetch</code> or install FFmpeg 6 or newer (<code>winget install ffmpeg</code>, <code>brew install ffmpeg</code>, or your Linux package manager), or set <code>REXCUT_FFMPEG_DIR</code>, then restart.
     </div>
   );
 }

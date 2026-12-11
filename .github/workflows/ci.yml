@@ -48,8 +48,12 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test
+      - name: Bundled FFmpeg
+        run: pnpm ffmpeg:fetch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Build app
-        run: pnpm tauri build
+        run: pnpm tauri build --config src-tauri/tauri.bundle.json
       - uses: actions/upload-artifact@v4
         with:
           name: rexcut-${{ matrix.os }}

@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ffmpeg:fetch": "node scripts/fetch-ffmpeg.mjs",
+    "dist": "node scripts/fetch-ffmpeg.mjs && tauri build --config src-tauri/tauri.bundle.json"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.12.5",

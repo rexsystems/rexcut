@@ -6,6 +6,8 @@ export interface FfmpegStatus {
   found: boolean;
   version: string;
   path: string;
+  /** The copy of FFmpeg that ships inside the installer is in use. */
+  bundled?: boolean;
   error?: string | null;
 }
 

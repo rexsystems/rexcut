@@ -28,6 +28,9 @@ pub struct FfmpegStatus {
     pub found: bool,
     pub version: String,
     pub path: String,
+    /// The FFmpeg that ships inside the installer is being used.
+    #[serde(default)]
+    pub bundled: bool,
     pub error: Option<String>,
 }
 
@@ -37,30 +40,49 @@ fn exe(name: &str) -> String {
 
 /// Candidate locations, most specific first:
 /// 1. `REXCUT_FFMPEG_DIR` environment variable
-/// 2. next to the RexCut executable (bundled sidecar)
+/// 2. next to the RexCut executable: the copy bundled with the installers (`rexcut-ffmpeg`),
+///    then a plain `ffmpeg` the user dropped there
 /// 3. `PATH`
 fn candidates(name: &str) -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe().ok().and_then(|me| me.parent().map(Path::to_path_buf));
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    candidates_in(name, std::env::var_os("REXCUT_FFMPEG_DIR").map(PathBuf::from), exe_dir, path)
+}
+
+fn candidates_in(name: &str, env_dir: Option<PathBuf>, exe_dir: Option<PathBuf>, path: Vec<PathBuf>) -> Vec<PathBuf> {
     let file = exe(name);
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
     let mut out = Vec::new();
-    if let Ok(dir) = std::env::var("REXCUT_FFMPEG_DIR") {
-        out.push(PathBuf::from(dir).join(&file));
+    if let Some(dir) = env_dir {
+        out.push(dir.join(&file));
     }
-    if let Ok(me) = std::env::current_exe()
-        && let Some(dir) = me.parent() {
-            out.push(dir.join(&file));
-            // Tauri sidecars are named with the target triple during development.
-            out.push(dir.join(format!("{name}-{}{}", env!("TARGET_TRIPLE"), if cfg!(windows) { ".exe" } else { "" })));
-        }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            out.push(dir.join(&file));
-        }
+    if let Some(dir) = exe_dir {
+        // Installers ship the sidecar as `rexcut-ffmpeg` so Linux packages never clash with /usr/bin/ffmpeg.
+        out.push(dir.join(exe(&format!("rexcut-{name}"))));
+        out.push(dir.join(&file));
+        // During `tauri dev` sidecars keep their target-triple suffix.
+        out.push(dir.join(format!("rexcut-{name}-{}{suffix}", env!("TARGET_TRIPLE"))));
+        out.push(dir.join(format!("{name}-{}{suffix}", env!("TARGET_TRIPLE"))));
+    }
+    for dir in path {
+        out.push(dir.join(&file));
     }
     // Common install locations that are often missing from a GUI app's PATH on macOS.
     for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         out.push(Path::new(dir).join(&file));
     }
     out
+}
+
+fn sibling_probe(ffmpeg: &Path) -> Option<PathBuf> {
+    let name = ffmpeg.file_name()?.to_str()?.replacen("ffmpeg", "ffprobe", 1);
+    let p = ffmpeg.with_file_name(name);
+    p.is_file().then_some(p)
+}
+
+/// True when the FFmpeg in use is the copy that came with RexCut.
+pub fn is_bundled(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rexcut-"))
 }
 
 fn find(name: &str) -> Option<PathBuf> {
@@ -83,7 +105,8 @@ pub fn command(program: &Path) -> Command {
 impl Ffmpeg {
     pub async fn locate() -> Result<Self> {
         let ffmpeg = find("ffmpeg").ok_or_else(|| anyhow!("ffmpeg was not found"))?;
-        let ffprobe = find("ffprobe").ok_or_else(|| anyhow!("ffprobe was not found"))?;
+        // Keep the pair together: the ffprobe next to the chosen ffmpeg wins over one elsewhere.
+        let ffprobe = sibling_probe(&ffmpeg).or_else(|| find("ffprobe")).ok_or_else(|| anyhow!("ffprobe was not found"))?;
 
         let out = command(&ffmpeg).arg("-version").output().await.context("running ffmpeg -version")?;
         let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -220,4 +243,27 @@ pub fn tail(text: &str, lines: usize) -> String {
     let start = all.len().saturating_sub(lines);
     let msg = all[start..].join("\n");
     if msg.is_empty() { "ffmpeg failed without an error message".into() } else { msg }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_order_prefers_env_then_bundled_then_path() {
+        let c = candidates_in("ffmpeg", Some("/env".into()), Some("/app".into()), vec!["/path".into()]);
+        let names: Vec<String> = c.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        let pos = |s: &str| names.iter().position(|n| n == s).unwrap_or_else(|| panic!("{s} missing from {names:?}"));
+        let x = if cfg!(windows) { ".exe" } else { "" };
+        assert_eq!(pos(&format!("/env/ffmpeg{x}")), 0);
+        assert_eq!(pos(&format!("/app/rexcut-ffmpeg{x}")), 1);
+        assert!(pos(&format!("/app/ffmpeg{x}")) < pos(&format!("/path/ffmpeg{x}")));
+    }
+
+    #[test]
+    fn bundled_copy_is_recognised() {
+        assert!(is_bundled(Path::new("/Applications/RexCut.app/Contents/MacOS/rexcut-ffmpeg")));
+        assert!(is_bundled(Path::new("C:/Program Files/RexCut/rexcut-ffmpeg.exe")));
+        assert!(!is_bundled(Path::new("/usr/bin/ffmpeg")));
+    }
 }
