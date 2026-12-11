@@ -1,16 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "../store";
-import type { Clip, Media, Project, TextStyle } from "../types";
-import { ASPECT_PRESETS, findClip, maxDuration } from "../lib/timeline";
+import type { Clip, Media, Project, TextStyle, TransitionKind } from "../types";
+import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, findClip, maxDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { FONT_LABELS } from "../engine/draw";
 import { activeFilter } from "../lib/filters";
 import { ColorField, Slider, Toggle } from "./Controls";
 import { IconDetach, IconRotate } from "./Icons";
 
-type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade";
+type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
 
-const TAB_LABEL: Record<TabId, string> = { text: "Text", basic: "Basic", color: "Color", audio: "Audio", speed: "Speed", fade: "Fade" };
+const TAB_LABEL: Record<TabId, string> = { text: "Text", basic: "Basic", color: "Color", audio: "Audio", speed: "Speed", fade: "Fade", transition: "Transition" };
 
 function tabsFor(c: Clip, hasAudio: boolean): TabId[] {
   if (c.kind === "text") return ["text", "basic", "fade"];
@@ -35,8 +35,14 @@ export function Inspector() {
         el?.select();
       });
     };
+    // Clicking a transition on the timeline opens its settings.
+    const transition = () => setTab("transition");
     window.addEventListener("rexcut:edit-text", edit);
-    return () => window.removeEventListener("rexcut:edit-text", edit);
+    window.addEventListener("rexcut:edit-transition", transition);
+    return () => {
+      window.removeEventListener("rexcut:edit-text", edit);
+      window.removeEventListener("rexcut:edit-transition", transition);
+    };
   }, []);
 
   return (
@@ -70,7 +76,12 @@ function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: 
   const media = useStore((s) => (clip.mediaId ? s.media[clip.mediaId] : undefined));
   const fps = useStore((s) => s.project.fps);
   const hasAudio = clip.kind === "audio" || (clip.kind === "video" && !!media?.hasAudio);
-  const tabs = tabsFor(clip, hasAudio);
+  // A main-track clip that follows another can have a transition into it.
+  const afterCut = useStore((s) => {
+    const f = findClip(s.project, clip.id);
+    return !!f && !!f.track.main && f.index > 0;
+  });
+  const tabs = afterCut ? [...tabsFor(clip, hasAudio), "transition" as const] : tabsFor(clip, hasAudio);
   const active = tabs.includes(tab) ? tab : tabs[0];
   const name = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing file");
 
@@ -116,6 +127,7 @@ function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: 
         {active === "audio" && <AudioTab clip={clip} />}
         {active === "speed" && <SpeedTab clip={clip} media={media} />}
         {active === "fade" && <FadeTab clip={clip} />}
+        {active === "transition" && <TransitionTab clip={clip} />}
       </div>
     </>
   );
@@ -410,6 +422,41 @@ function FadeTab({ clip }: { clip: Clip }) {
       <p className="muted small">
         {clip.kind === "audio" ? "Volume rises and falls." : clip.kind === "video" ? "The picture fades from and to whatever is underneath, and the sound fades with it." : "Fades from and to whatever is underneath."}
       </p>
+    </Section>
+  );
+}
+
+function TransitionTab({ clip }: { clip: Clip }) {
+  const setTransition = useStore((s) => s.setTransition);
+  const allCuts = useStore((s) => s.transitionAllCuts);
+  const prev = useStore((s) => {
+    const f = findClip(s.project, clip.id);
+    return f && f.index > 0 ? f.track.clips[f.index - 1] : null;
+  });
+  const tr = clip.transition;
+  const limit = Math.min(TRANSITION_MAX, clip.duration, prev?.duration ?? TRANSITION_MAX);
+  const pick = (kind: TransitionKind | null) => setTransition(clip.id, kind ? { kind, duration: tr?.duration ?? Math.min(TRANSITION_DEFAULT, limit) } : null);
+  return (
+    <Section title="Transition into this clip">
+      <div className="chips transition-chips" role="group" aria-label="Transition">
+        <button className="chip" aria-pressed={!tr} onClick={() => pick(null)}>
+          None
+        </button>
+        {TRANSITIONS.map((t) => (
+          <button key={t.kind} className="chip" aria-pressed={tr?.kind === t.kind} onClick={() => pick(t.kind)}>
+            {t.name}
+          </button>
+        ))}
+      </div>
+      {tr && (
+        <>
+          <Slider label="Length" value={Math.min(tr.duration, limit)} min={0.1} max={Math.max(0.1, limit)} step={0.05} unit="s" reset={Math.min(TRANSITION_DEFAULT, limit)} onChange={(v) => setTransition(clip.id, { ...tr, duration: v })} />
+          <p className="muted small">It plays across the cut, half before and half after. Clips that are too short shorten it.</p>
+        </>
+      )}
+      <button className="btn small" onClick={() => allCuts(tr ? { ...tr } : null)}>
+        {tr ? "Use on every cut" : "Remove from every cut"}
+      </button>
     </Section>
   );
 }

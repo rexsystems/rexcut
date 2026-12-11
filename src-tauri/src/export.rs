@@ -18,16 +18,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::ffmpeg::{Ffmpeg, run_with_progress};
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum LayerKind {
+    #[default]
     Video,
     Image,
     /// Full-frame transparent PNG (rendered text) placed at 0,0 without transforms.
     Frame,
+    /// A full-frame solid colour, used by fade-to-colour transitions (`dip`).
+    Color,
 }
 
+/// A transition at a cut on the main track, centred on the cut.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cut {
+    pub kind: String,
+    /// Time of the cut on the timeline.
+    pub at: f64,
+    pub duration: f64,
+}
+
+impl Cut {
+    fn eased(&self) -> bool {
+        self.kind.starts_with("wipe") || self.kind.starts_with("push")
+    }
+
+    /// FFmpeg expression for the transition's progress 0..1 at time `var` (global timeline seconds
+    /// minus `offset`), eased exactly like `cutProgress` in the preview. Uses register 0.
+    fn progress(&self, var: &str, offset: f64) -> String {
+        let begin = self.at - self.duration / 2.0 - offset;
+        let p = format!("st(0,clip(({var}-({}))/{},0,1))", f(begin), f(self.duration.max(1e-3)));
+        if self.eased() { format!("({p};ld(0)*ld(0)*(3-2*ld(0)))") } else { format!("({p};ld(0))") }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
     pub kind: LayerKind,
@@ -70,6 +97,27 @@ pub struct Layer {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    /// Seconds the layer shows before the clip itself starts / after it ends (transition handles).
+    /// The clip's own fades are placed inside them.
+    #[serde(default)]
+    pub lead: f64,
+    #[serde(default)]
+    pub tail: f64,
+    /// Seconds of the first / last frame held because the file has no more footage for a handle.
+    #[serde(default)]
+    pub hold_start: f64,
+    #[serde(default)]
+    pub hold_end: f64,
+    #[serde(default)]
+    pub transition_in: Option<Cut>,
+    #[serde(default)]
+    pub transition_out: Option<Cut>,
+    /// Colour of a `Color` layer.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// A `Color` layer that fades up to full strength at its middle and back down (fade to black/white).
+    #[serde(default)]
+    pub dip: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -417,10 +465,15 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
         }
         let dur = l.duration.min(total - l.start);
         let speed = l.speed.clamp(0.05, 100.0);
+        let (hold_start, hold_end) = (l.hold_start.max(0.0), l.hold_end.max(0.0));
         let idx = match l.kind {
+            LayerKind::Color => inputs.add(
+                format!("color{n}"),
+                vec!["-f".into(), "lavfi".into(), "-i".into(), format!("color=c={}:s={w}x{h}:r={}:d={}", color_hex(l.color.as_deref().unwrap_or("#000000")), f(fps), f(dur)).into()],
+            ),
             LayerKind::Video => {
                 let path = l.path.as_deref().context("video layer without a path")?;
-                let src_dur = dur * speed;
+                let src_dur = ((dur - hold_start - hold_end) * speed).max(0.05);
                 inputs.add(
                     format!("{path}|{}|{}", f(l.in_point), f(src_dur)),
                     vec!["-ss".into(), f(l.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), path.into()],
@@ -446,10 +499,15 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
 
         let mut chain = format!("[{idx}:v]");
         match l.kind {
-            LayerKind::Video => write!(chain, "setpts=(PTS-STARTPTS)/{},fps={},", f(speed), f(fps))?,
+            LayerKind::Video => {
+                write!(chain, "setpts=(PTS-STARTPTS)/{},fps={},", f(speed), f(fps))?;
+                if hold_start > 1e-3 || hold_end > 1e-3 {
+                    write!(chain, "tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={},", f(hold_start), f(hold_end))?;
+                }
+            }
             _ => chain.push_str("setpts=PTS-STARTPTS,"),
         }
-        if l.kind != LayerKind::Frame {
+        if l.kind != LayerKind::Frame && l.kind != LayerKind::Color {
             let (cw, ch) = contain(l.src_width, l.src_height, w, h);
             let sc = l.scale.clamp(0.01, 20.0);
             write!(chain, "scale={}:{}:flags=bicubic,", even(cw * sc), even(ch * sc))?;
@@ -461,28 +519,71 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
         if l.flip_h {
             chain.push_str("hflip,");
         }
-        if l.kind != LayerKind::Frame && l.rotation.rem_euclid(360.0).abs() > 1e-3 {
+        if l.kind != LayerKind::Frame && l.kind != LayerKind::Color && l.rotation.rem_euclid(360.0).abs() > 1e-3 {
             let rad = l.rotation.to_radians();
             write!(chain, "rotate=a={}:ow=rotw({}):oh=roth({}):c=none,", f(rad), f(rad), f(rad))?;
         }
         if l.opacity < 0.999 {
             write!(chain, "colorchannelmixer=aa={},", f(l.opacity.clamp(0.0, 1.0)))?;
         }
+        // The clip's own fades sit inside any transition handles, as in the preview.
+        let (lead, tail) = (l.lead.clamp(0.0, dur), l.tail.clamp(0.0, dur));
+        let own = (dur - lead - tail).max(0.0);
         if l.fade_in > 0.0 {
-            write!(chain, "fade=t=in:st=0:d={}:alpha=1,", f(l.fade_in.min(dur)))?;
+            write!(chain, "fade=t=in:st={}:d={}:alpha=1,", f(lead), f(l.fade_in.min(own.max(1e-3))))?;
         }
         if l.fade_out > 0.0 {
-            let d = l.fade_out.min(dur);
-            write!(chain, "fade=t=out:st={}:d={}:alpha=1,", f(dur - d), f(d))?;
+            let d = l.fade_out.min(own.max(1e-3));
+            write!(chain, "fade=t=out:st={}:d={}:alpha=1,", f(lead + own - d), f(d))?;
+        }
+        if l.kind == LayerKind::Color && l.dip {
+            let half = dur / 2.0;
+            write!(chain, "fade=t=in:st=0:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1,", f(half), f(half), f(half))?;
+        }
+        // The canvas-space left edge of this layer, used by wipes (the layer is centred, then offset).
+        let left = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) { "0".to_string() } else { format!("({w}-W)/2+{}", f(l.x * w as f64)) };
+        let top = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) { "0".to_string() } else { format!("({h}-H)/2+{}", f(l.y * h as f64)) };
+        if let Some(c) = &l.transition_in {
+            let local = c.at - c.duration / 2.0 - l.start;
+            let end = f(local + c.duration);
+            let p = c.progress("T", l.start);
+            match c.kind.as_str() {
+                "dissolve" => write!(chain, "fade=t=in:st={}:d={}:alpha=1,", f(local.max(0.0)), f(c.duration))?,
+                k if k.starts_with("wipe") => {
+                    let keep = match k {
+                        "wipeLeft" => format!("gte(X+{left},{w}*(1-{p}))"),
+                        "wipeRight" => format!("lt(X+{left},{w}*{p})"),
+                        "wipeUp" => format!("gte(Y+{top},{h}*(1-{p}))"),
+                        _ => format!("lt(Y+{top},{h}*{p})"),
+                    };
+                    write!(chain, "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*{keep}':enable='lte(t,{end})',")?;
+                }
+                _ => {}
+            }
         }
         write!(chain, "trim=duration={},setpts=PTS+{}/TB[v{n}];", f(dur), f(l.start))?;
         graph.push_str(&chain);
 
-        let (x, y) = if l.kind == LayerKind::Frame {
+        let (mut x, y) = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) {
             ("0".to_string(), "0".to_string())
         } else {
             (format!("(W-w)/2+{}", f(l.x * w as f64)), format!("(H-h)/2+{}", f(l.y * h as f64)))
         };
+        // Pushes slide the incoming clip in from one side and the outgoing one out of the other.
+        let mut shifts = Vec::new();
+        for (c, incoming) in [(&l.transition_in, true), (&l.transition_out, false)] {
+            let Some(c) = c else { continue };
+            let sign = match c.kind.as_str() {
+                "pushLeft" => 1.0,
+                "pushRight" => -1.0,
+                _ => continue,
+            };
+            let p = c.progress("t", 0.0);
+            shifts.push(if incoming { format!("{}*(1-{p})", f(sign * w as f64)) } else { format!("({})*{p}", f(-sign * w as f64)) });
+        }
+        if !shifts.is_empty() {
+            x = format!("'{x}+{}'", shifts.join("+"));
+        }
         let next = format!("b{n}");
         writeln!(
             graph,
@@ -609,7 +710,7 @@ mod render_tests {
         let video = |start: f64, in_point: f64, speed: f64, rot: f64, scale: f64| Layer {
             kind: LayerKind::Video, path: Some(p.clone()), png: None, start, duration: 2.0, in_point, speed,
             src_width: 640, src_height: 360, opacity: 0.8, x: 0.1, y: -0.1, scale, rotation: rot, flip_h: rot > 0.0,
-            brightness: 0.1, contrast: 1.2, saturation: 1.3, fade_in: 0.3, fade_out: 0.3,
+            brightness: 0.1, contrast: 1.2, saturation: 1.3, fade_in: 0.3, fade_out: 0.3, ..Layer::default()
         };
         let out = dir.join("out.mp4");
         let req = ExportRequest {
@@ -621,7 +722,7 @@ mod render_tests {
                 video(2.0, 1.0, 2.0, 15.0, 0.5),
                 Layer { kind: LayerKind::Frame, path: None, png: Some(png_b64), start: 0.5, duration: 3.0, in_point: 0.0, speed: 1.0,
                     src_width: 0, src_height: 0, opacity: 1.0, x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, flip_h: false,
-                    brightness: 0.0, contrast: 1.0, saturation: 1.0, fade_in: 0.5, fade_out: 0.0 },
+                    brightness: 0.0, contrast: 1.0, saturation: 1.0, fade_in: 0.5, fade_out: 0.0, ..Layer::default() },
             ],
             audio: vec![
                 AudioClip { path: p.clone(), start: 0.0, duration: 2.0, in_point: 0.0, speed: 1.0, volume: 1.0, fade_in: 0.0, fade_out: 0.5 },
@@ -640,5 +741,83 @@ mod render_tests {
         assert_eq!(v["width"], 720);
         assert_eq!(v["height"], 1280);
         assert!(probe["streams"].as_array().unwrap().iter().any(|s| s["codec_type"] == "audio"));
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    /// Reads one RGB pixel of an exported frame.
+    async fn pixel(ff: &Ffmpeg, file: &Path, t: f64, x: u32, y: u32) -> [u8; 3] {
+        let out = crate::ffmpeg::command(&ff.ffmpeg)
+            .args(["-v", "error", "-ss", &f(t), "-i"])
+            .arg(file)
+            .args(["-frames:v", "1", "-vf", &format!("crop=1:1:{x}:{y},format=rgb24"), "-f", "rawvideo", "-"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.stdout.len() >= 3, "no pixel at {t}");
+        [out.stdout[0], out.stdout[1], out.stdout[2]]
+    }
+
+    fn near(p: [u8; 3], want: [u8; 3]) -> bool {
+        p.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 40)
+    }
+
+    /// Two solid clips (red then blue, cut at 2 s) through each transition kind; skipped without FFmpeg.
+    #[tokio::test]
+    async fn renders_transitions_like_the_preview() {
+        let Ok(ff) = Ffmpeg::locate().await else { return };
+        let dir = std::env::temp_dir().join("rexcut-test-transitions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk = |name: &str, color: &str| {
+            let p = dir.join(name);
+            (p.clone(), ["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=2.2")].map(String::from).into_iter().map(OsString::from).chain(["-c:v", "libx264", "-pix_fmt", "yuv420p"].map(OsString::from)).chain([p.into()]).collect::<Vec<_>>())
+        };
+        let (red, args) = mk("red.mp4", "red");
+        ff.run(&args).await.unwrap();
+        let (blue, args) = mk("blue.mp4", "blue");
+        ff.run(&args).await.unwrap();
+
+        // Mirrors what the frontend sends for a 1 s transition at the cut at 2 s.
+        let cut = |kind: &str| Cut { kind: kind.into(), at: 2.0, duration: 1.0 };
+        let clip = |path: &Path, start: f64, lead: f64, tail: f64, hold_start: f64, hold_end: f64, tin: Option<Cut>, tout: Option<Cut>| Layer {
+            kind: LayerKind::Video, path: Some(path.to_string_lossy().into()), start: start - lead, duration: 2.0 + lead + tail,
+            lead, tail, hold_start, hold_end, in_point: 0.0, speed: 1.0, src_width: 320, src_height: 180, opacity: 1.0, scale: 1.0,
+            contrast: 1.0, saturation: 1.0, transition_in: tin, transition_out: tout, ..Layer::default()
+        };
+        for kind in ["wipeLeft", "pushLeft", "dissolve", "dipBlack"] {
+            let overlapping = kind != "dipBlack";
+            let h = if overlapping { 0.5 } else { 0.0 };
+            let mut layers = vec![
+                clip(&red, 0.0, 0.0, h, 0.0, if overlapping { 0.3 } else { 0.0 }, None, overlapping.then(|| cut(kind))),
+                clip(&blue, 2.0, h, 0.0, h, 0.0, overlapping.then(|| cut(kind)), None),
+            ];
+            if !overlapping {
+                layers.push(Layer { kind: LayerKind::Color, color: Some("#000000".into()), dip: true, start: 1.5, duration: 1.0, speed: 1.0, opacity: 1.0, scale: 1.0, ..Layer::default() });
+            }
+            let out = dir.join(format!("{kind}.mp4"));
+            let req = ExportRequest {
+                output: out.to_string_lossy().into(), width: 320, height: 180, fps: 30.0, duration: 4.0, background: "#00ff00".into(),
+                codec: Codec::H264, quality: Quality::High, hardware: false, audio_bitrate: 128, layers, audio: vec![],
+            };
+            let enc = pick_encoder(&ff, &req, &HardwareSupport::default()).unwrap();
+            let (args, graph) = build(&req, &ff, &enc, &dir).unwrap();
+            if let Err(e) = run_with_progress(&ff, &args, None, |_, _| {}).await {
+                panic!("{kind} failed: {e}\n{graph}");
+            }
+            let (red_px, blue_px) = ([255, 0, 0], [0, 0, 255]);
+            // Before and after the transition window each clip shows alone.
+            assert!(near(pixel(&ff, &out, 1.2, 160, 90).await, red_px), "{kind} before");
+            assert!(near(pixel(&ff, &out, 2.8, 160, 90).await, blue_px), "{kind} after");
+            // Halfway through (2.0 s), each kind looks the way the preview draws it.
+            let (l, r) = (pixel(&ff, &out, 2.0, 40, 90).await, pixel(&ff, &out, 2.0, 280, 90).await);
+            match kind {
+                "wipeLeft" | "pushLeft" => assert!(near(l, red_px) && near(r, blue_px), "{kind}: {l:?} {r:?}"),
+                "dissolve" => assert!(near(l, [128, 0, 128]), "{kind}: {l:?}"),
+                _ => assert!(near(l, [0, 0, 0]), "{kind}: {l:?}"),
+            }
+        }
     }
 }

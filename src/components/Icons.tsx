@@ -205,6 +205,13 @@ export const IconCaptions = () => (
     <path d="M7 6.6a1.7 1.7 0 1 0 0 2.8M11.6 6.6a1.7 1.7 0 1 0 0 2.8" />
   </Svg>
 );
+export const IconTransition = () => (
+  <Svg>
+    <rect x="1.8" y="3.6" width="6.2" height="8.8" rx="1.4" />
+    <rect x="8" y="3.6" width="6.2" height="8.8" rx="1.4" />
+    <path d="M6.4 8h3.2M8.6 6.8 9.8 8l-1.2 1.2" />
+  </Svg>
+);
 export const IconFilter = () => (
   <Svg>
     <circle cx="6" cy="6.2" r="3.6" />

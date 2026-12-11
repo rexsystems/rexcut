@@ -1,4 +1,4 @@
-import type { Clip, ClipKind, Media, Project, TextStyle, Track, TrackKind } from "../types";
+import type { Clip, ClipKind, Media, Project, TextStyle, Track, TrackKind, TransitionKind } from "../types";
 import { uid } from "./time";
 
 export const MIN_CLIP = 0.1;
@@ -184,3 +184,55 @@ export const ASPECT_PRESETS: { label: string; w: number; h: number; hint: string
   { label: "4:3", w: 1440, h: 1080, hint: "Classic TV" },
   { label: "21:9", w: 2560, h: 1080, hint: "Cinematic" },
 ];
+
+export const TRANSITIONS: { kind: TransitionKind; name: string }[] = [
+  { kind: "dissolve", name: "Cross dissolve" },
+  { kind: "dipBlack", name: "Fade to black" },
+  { kind: "dipWhite", name: "Fade to white" },
+  { kind: "wipeLeft", name: "Wipe left" },
+  { kind: "wipeRight", name: "Wipe right" },
+  { kind: "wipeUp", name: "Wipe up" },
+  { kind: "wipeDown", name: "Wipe down" },
+  { kind: "pushLeft", name: "Push left" },
+  { kind: "pushRight", name: "Push right" },
+];
+
+export const TRANSITION_DEFAULT = 0.6;
+export const TRANSITION_MAX = 3;
+
+/** Dips go through a colour and need no extra footage; every other kind overlaps both clips around the cut. */
+export const overlaps = (k: TransitionKind) => k !== "dipBlack" && k !== "dipWhite";
+
+/** Wipes and pushes ease in and out; dissolves and dips are linear. */
+export const eased = (k: TransitionKind) => k.startsWith("wipe") || k.startsWith("push");
+
+export interface Cut {
+  kind: TransitionKind;
+  /** Time of the cut on the timeline. */
+  at: number;
+  /** Effective length: never longer than either clip, so neighbouring transitions cannot overlap. */
+  duration: number;
+}
+
+/** The transition into main-track clip `i`, if it has one that can play. */
+export function cutBefore(track: Track, i: number): Cut | null {
+  const b = track.clips[i];
+  const a = track.clips[i - 1];
+  if (!track.main || !a || !b?.transition) return null;
+  const d = Math.min(b.transition.duration, a.duration, b.duration, TRANSITION_MAX);
+  if (d < 0.04) return null;
+  return { kind: b.transition.kind, at: b.start, duration: d };
+}
+
+/** Transition progress 0..1 at timeline time t, eased the same way in the preview and the export. */
+export function cutProgress(c: Cut, t: number): number {
+  const p = Math.max(0, Math.min(1, (t - (c.at - c.duration / 2)) / c.duration));
+  return eased(c.kind) ? p * p * (3 - 2 * p) : p;
+}
+
+/** How far a main-track clip shows before its start and after its end because of overlapping transitions. */
+export function clipHandles(track: Track, i: number): { lead: number; tail: number } {
+  const into = cutBefore(track, i);
+  const out = cutBefore(track, i + 1);
+  return { lead: into && overlaps(into.kind) ? into.duration / 2 : 0, tail: out && overlaps(out.kind) ? out.duration / 2 : 0 };
+}

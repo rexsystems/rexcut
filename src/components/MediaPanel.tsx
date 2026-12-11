@@ -3,19 +3,20 @@ import { useStore } from "../store";
 import { pickAndImport, relinkMedia } from "../lib/actions";
 import { formatBytes, formatDuration } from "../lib/time";
 import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
-import { findClip } from "../lib/timeline";
-import type { Media, TextStyle } from "../types";
+import { TRANSITION_DEFAULT, TRANSITIONS, findClip } from "../lib/timeline";
+import type { Media, TextStyle, TransitionKind } from "../types";
 import { FONT_STACKS } from "../engine/draw";
 import { CaptionsPanel } from "./CaptionsPanel";
-import { IconCaptions, IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTrash } from "./Icons";
+import { IconCaptions, IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTransition, IconTrash } from "./Icons";
 
-type Category = "media" | "audio" | "text" | "captions" | "filters";
+type Category = "media" | "audio" | "text" | "captions" | "transitions" | "filters";
 
 const CATEGORIES: { id: Category; label: string; icon: ReactNode }[] = [
   { id: "media", label: "Media", icon: <IconFilm /> },
   { id: "audio", label: "Audio", icon: <IconMusic /> },
   { id: "text", label: "Text", icon: <IconText /> },
   { id: "captions", label: "Captions", icon: <IconCaptions /> },
+  { id: "transitions", label: "Transitions", icon: <IconTransition /> },
   { id: "filters", label: "Filters", icon: <IconFilter /> },
 ];
 
@@ -64,6 +65,7 @@ export function MediaPanel() {
         {cat === "audio" && <AudioBin />}
         {cat === "text" && <TextPresets />}
         {cat === "captions" && <CaptionsPanel />}
+        {cat === "transitions" && <Transitions />}
         {cat === "filters" && <Filters />}
       </div>
     </section>
@@ -333,6 +335,55 @@ function TextPresets() {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function Transitions() {
+  const project = useStore((s) => s.project);
+  const selection = useStore((s) => s.selection);
+  const setTransition = useStore((s) => s.setTransition);
+  const atPlayhead = useStore((s) => s.transitionAtPlayhead);
+  const allCuts = useStore((s) => s.transitionAllCuts);
+  const [note, setNote] = useState("");
+  const main = project.tracks.find((t) => t.main);
+  const cuts = Math.max(0, (main?.clips.length ?? 0) - 1);
+  // A selected main-track clip after a cut takes the transition; otherwise the cut nearest the playhead does.
+  const target = selection.length === 1 && main ? main.clips.findIndex((c, i) => i > 0 && c.id === selection[0]) : -1;
+  const current = target > 0 ? main!.clips[target].transition?.kind : undefined;
+
+  const apply = (kind: TransitionKind) => {
+    const tr = { kind, duration: TRANSITION_DEFAULT };
+    if (target > 0) setTransition(main!.clips[target].id, { ...tr, duration: main!.clips[target].transition?.duration ?? tr.duration });
+    else if (!atPlayhead(tr)) return setNote("Put at least two clips on the main track first.");
+    setNote("");
+    window.dispatchEvent(new Event("rexcut:edit-transition"));
+  };
+
+  return (
+    <div className="lib-scroll">
+      <PanelHead title="Transitions" />
+      <p className="muted small lib-hint">
+        {cuts === 0 ? "Transitions go between two clips on the main track." : target > 0 ? "Applies to the cut before the selected clip." : "Applies to the cut nearest the playhead. Select a clip to choose the cut before it."}
+      </p>
+      <ul className="filter-grid">
+        {TRANSITIONS.map((t) => (
+          <li key={t.kind}>
+            <button className="filter-card" aria-pressed={current === t.kind} disabled={cuts === 0} onClick={() => apply(t.kind)}>
+              <span className={`transition-thumb tt-${t.kind}`} aria-hidden="true">
+                <span />
+              </span>
+              <span className="filter-name">{t.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {note && <p className="muted small lib-hint">{note}</p>}
+      {cuts > 0 && (
+        <button className="btn small" onClick={() => allCuts(null)}>
+          Remove all transitions
+        </button>
+      )}
     </div>
   );
 }

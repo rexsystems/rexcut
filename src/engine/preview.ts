@@ -1,6 +1,6 @@
 import { useStore } from "../store";
 import type { Clip, Media, Project, Track } from "../types";
-import { clipEnd, fadeAt, projectDuration } from "../lib/timeline";
+import { clipEnd, clipHandles, cutBefore, cutProgress, fadeAt, projectDuration, type Cut } from "../lib/timeline";
 import { drawMedia, drawText } from "./draw";
 
 /** Re-seek a playing element only when it drifts further than this from the timeline clock. */
@@ -166,18 +166,20 @@ export class PreviewEngine {
   private sync(p: Project, media: Record<string, Media>, t: number, playing: boolean) {
     const live = new Set<string>();
     for (const track of p.tracks) {
-      for (const clip of track.clips) {
-        if (clip.kind !== "video" && clip.kind !== "audio") continue;
+      track.clips.forEach((clip, i) => {
+        if (clip.kind !== "video" && clip.kind !== "audio") return;
         const m = clip.mediaId ? media[clip.mediaId] : undefined;
-        if (!m) continue;
-        const active = t >= clip.start && t < clipEnd(clip);
-        const upcoming = !active && clip.start > t && clip.start - t < PRELOAD;
-        if (!active && !upcoming) continue;
+        if (!m) return;
+        // Transitions show a clip a little before its start and after its end.
+        const { lead, tail } = clipHandles(track, i);
+        const active = t >= clip.start - lead && t < clipEnd(clip) + tail;
+        const upcoming = !active && clip.start - lead > t && clip.start - lead - t < PRELOAD;
+        if (!active && !upcoming) return;
         const slot = this.slotFor(clip, m);
-        if (!slot) continue;
+        if (!slot) return;
         live.add(clip.id);
-        this.syncSlot(slot, clip, track, t, active, playing);
-      }
+        this.syncSlot(slot, clip, track, t, active, playing, m.duration);
+      });
     }
     for (const [id, slot] of this.slots) {
       if (live.has(id)) continue;
@@ -192,13 +194,19 @@ export class PreviewEngine {
     }
   }
 
-  private syncSlot(slot: Slot, clip: Clip, track: Track, t: number, active: boolean, playing: boolean) {
+  private syncSlot(slot: Slot, clip: Clip, track: Track, t: number, active: boolean, playing: boolean, mediaDuration: number) {
     const el = slot.el;
-    const target = active ? clip.inPoint + (t - clip.start) * clip.speed : clip.inPoint;
-    const muted = track.muted;
+    const raw = active ? clip.inPoint + (t - clip.start) * clip.speed : clip.inPoint;
+    // Inside a transition handle there may be no footage left: hold the first or last frame, like the export.
+    const last = Math.max(0, mediaDuration - 0.04);
+    const target = Math.max(0, Math.min(last, raw));
+    const holding = target !== raw;
+    // The handles are picture only; the sound still cuts where the clip does.
+    const inside = t >= clip.start && t < clipEnd(clip);
+    const muted = track.muted || !inside;
     if (el.readyState === 0) return;
 
-    if (playing && active) {
+    if (playing && active && !holding) {
       if (Math.abs(el.playbackRate - clip.speed) > 1e-3) el.playbackRate = Math.min(16, Math.max(0.0625, clip.speed));
       this.setVolume(slot, muted ? 0 : clip.volume * fadeAt(clip, t));
       if (el.paused) {
@@ -245,25 +253,76 @@ export class PreviewEngine {
     for (let i = p.tracks.length - 1; i >= 0; i--) {
       const track = p.tracks[i];
       if (track.kind === "audio" || track.hidden) continue;
-      for (const clip of track.clips) {
-        if (t < clip.start || t >= clipEnd(clip)) continue;
-        ctx.globalAlpha = clip.opacity * fadeAt(clip, t);
-        if (ctx.globalAlpha <= 0) continue;
-        if (clip.kind === "text") {
-          drawText(ctx, clip, W, H);
-          continue;
+      track.clips.forEach((clip, i) => {
+        const { lead, tail } = clipHandles(track, i);
+        if (t < clip.start - lead || t >= clipEnd(clip) + tail) return;
+        const into = cutBefore(track, i);
+        const out = cutBefore(track, i + 1);
+        let shown = clip;
+        let alpha = clip.opacity * fadeAt(clip, Math.max(clip.start, Math.min(t, clipEnd(clip) - 1e-6)));
+        let clipRect: [number, number, number, number] | null = null;
+        if (into) {
+          const k = cutProgress(into, t);
+          if (into.kind === "dissolve") alpha *= k;
+          else if (into.kind === "pushLeft") shown = { ...clip, x: clip.x + (1 - k) };
+          else if (into.kind === "pushRight") shown = { ...clip, x: clip.x - (1 - k) };
+          else if (into.kind === "wipeLeft") clipRect = [W * (1 - k), 0, W * k, H];
+          else if (into.kind === "wipeRight") clipRect = [0, 0, W * k, H];
+          else if (into.kind === "wipeUp") clipRect = [0, H * (1 - k), W, H * k];
+          else if (into.kind === "wipeDown") clipRect = [0, 0, W, H * k];
         }
-        const m = clip.mediaId ? media[clip.mediaId] : undefined;
-        if (!m) continue;
-        if (clip.kind === "image") {
-          const img = this.image(m);
-          if (img) drawMedia(ctx, clip, img, img.naturalWidth, img.naturalHeight, W, H);
-        } else {
-          const el = this.slots.get(clip.id)?.el as HTMLVideoElement | undefined;
-          if (el && el.readyState >= 2 && el.videoWidth) drawMedia(ctx, clip, el, el.videoWidth, el.videoHeight, W, H);
+        if (out) {
+          const k = cutProgress(out, t);
+          if (out.kind === "pushLeft") shown = { ...shown, x: shown.x - k };
+          else if (out.kind === "pushRight") shown = { ...shown, x: shown.x + k };
         }
+        ctx.globalAlpha = alpha;
+        if (alpha <= 0) return;
+        ctx.save();
+        if (clipRect) {
+          ctx.beginPath();
+          ctx.rect(...clipRect);
+          ctx.clip();
+        }
+        this.drawClip(shown, media, W, H);
+        ctx.restore();
+      });
+      // Fade-to-colour transitions sit on top of the main track, under everything above it.
+      if (track.main) {
+        track.clips.forEach((_, i) => {
+          const cut = cutBefore(track, i);
+          if (!cut || (cut.kind !== "dipBlack" && cut.kind !== "dipWhite")) return;
+          const a = dipAlpha(cut, t);
+          if (a <= 0) return;
+          ctx.globalAlpha = a;
+          ctx.fillStyle = cut.kind === "dipBlack" ? "#000000" : "#ffffff";
+          ctx.fillRect(0, 0, W, H);
+        });
       }
     }
     ctx.globalAlpha = 1;
   }
+
+  private drawClip(clip: Clip, media: Record<string, Media>, W: number, H: number) {
+    const ctx = this.ctx;
+    if (clip.kind === "text") {
+      drawText(ctx, clip, W, H);
+      return;
+    }
+    const m = clip.mediaId ? media[clip.mediaId] : undefined;
+    if (!m) return;
+    if (clip.kind === "image") {
+      const img = this.image(m);
+      if (img) drawMedia(ctx, clip, img, img.naturalWidth, img.naturalHeight, W, H);
+    } else {
+      const el = this.slots.get(clip.id)?.el as HTMLVideoElement | undefined;
+      if (el && el.readyState >= 2 && el.videoWidth) drawMedia(ctx, clip, el, el.videoWidth, el.videoHeight, W, H);
+    }
+  }
+}
+
+/** Strength of a fade-to-colour transition: up to full colour at the cut, then back down. */
+export function dipAlpha(cut: Cut, t: number): number {
+  const p = cutProgress(cut, t);
+  return p <= 0 || p >= 1 ? 0 : 1 - Math.abs(p * 2 - 1);
 }

@@ -64,6 +64,14 @@ export interface TextStyle {
   background: string | null;
 }
 
+export type TransitionKind = "dissolve" | "dipBlack" | "dipWhite" | "wipeLeft" | "wipeRight" | "wipeUp" | "wipeDown" | "pushLeft" | "pushRight";
+
+/** A transition into a main-track clip from the clip before it, centred on the cut. */
+export interface Transition {
+  kind: TransitionKind;
+  duration: number;
+}
+
 export interface Clip {
   id: string;
   kind: ClipKind;
@@ -89,6 +97,8 @@ export interface Clip {
   fadeIn: number;
   fadeOut: number;
   text?: TextStyle;
+  /** Main track only: how this clip comes in from the previous one. */
+  transition?: Transition;
 }
 
 export interface Track {

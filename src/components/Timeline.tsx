@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import type { Clip, Media, Project, Track } from "../types";
-import { MIN_CLIP, clipEnd, collides, findClip, maxDuration, newTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
+import { MIN_CLIP, TRANSITIONS, clipEnd, collides, cutBefore, findClip, maxDuration, newTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
 import { clamp } from "../lib/time";
-import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconTrimEnd, IconTrimStart, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
+import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconTrimEnd, IconTransition, IconTrimStart, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
 
 const HEAD_W = 132;
 const RULER_H = 28;
@@ -355,6 +355,30 @@ const TrackRow = memo(function TrackRow({ track, project, zoom, vp, snap }: { tr
           if (x > vp.left + vp.width + 200 || x + w < vp.left - 200) return null;
           return <ClipView key={c.id} clip={c} media={c.mediaId ? media[c.mediaId] : undefined} zoom={zoom} height={h} selected={selection.includes(c.id)} vp={vp} snap={snap} />;
         })}
+        {track.main &&
+          track.clips.map((c, i) => {
+            const cut = cutBefore(track, i);
+            if (!cut) return null;
+            const name = TRANSITIONS.find((t) => t.kind === cut.kind)?.name ?? "Transition";
+            const w = Math.max(14, cut.duration * zoom);
+            return (
+              <button
+                key={`tr-${c.id}`}
+                className="cut-transition"
+                style={{ left: cut.at * zoom - w / 2, width: w, top: h / 2 - 9 }}
+                title={`${name}, ${cut.duration.toFixed(2)} s`}
+                aria-label={`${name} transition, ${cut.duration.toFixed(2)} seconds. Edit`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  useStore.getState().select([c.id]);
+                  window.dispatchEvent(new Event("rexcut:edit-transition"));
+                }}
+              >
+                <IconTransition />
+              </button>
+            );
+          })}
       </div>
     </div>
   );

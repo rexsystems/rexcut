@@ -12,10 +12,11 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 - **Any format in**: MP4, MOV, MKV, AVI, WebM, MXF, MTS, ProRes, HEVC, AV1, MP3, WAV, FLAC, Opus, PNG, JPEG, HEIC, TIFF and anything else your FFmpeg reads. Files the system webview cannot play get a lightweight 720p preview proxy in the background. Export always reads the original file.
 - **Timeline**: a magnetic main track (clips stay back to back), free overlay, text and audio tracks, drag between tracks, trim from both edges, split, trim start or end to the playhead, copy and paste, duplicate, detach audio from a video, a right-click menu on every clip, snapping to edges and the playhead (with a guide line), click empty space to move the playhead, jump between cuts with ↑ / ↓, zoom with Ctrl + wheel, thumbnails and waveforms.
 - **Preview**: real-time compositing on a canvas. Click anything in the picture to select it, drag to move it (it snaps to the centre lines), drag any corner to scale it, drag the knob to rotate it. Double-click text to edit the words. Switch the canvas ratio right under the picture.
-- **Library**: Media, Audio, Text and Filters side by side. Filters preview on the selected clip's own frame and use only brightness, contrast and saturation, so the export matches the preview.
+- **Library**: Media, Audio, Text, Captions, Transitions and Filters side by side. Filters preview on the selected clip's own frame and use only brightness, contrast and saturation, so the export matches the preview.
 - **Clip properties**, grouped in tabs: Fit or Fill the frame, scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed presets and custom speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
 - **Text**: presets, six font families, size, color, outline, background box, alignment. **Save your own styles** (font, size, colors, outline, box) from the Text tab and reuse them in any project: add them from the library or apply them to an existing text without touching its words. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
 - **Auto captions**: the Captions tab listens to your timeline and writes timed captions in about 100 languages (or translates them into English), as editable text clips on their own track. Pick the line length (one word at a time, short lines or sentences), a look and a place, then restyle or move all of them at once. Speech recognition runs on your computer with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); the speech model (75 to 466 MB, your choice of speed or accuracy) is downloaded once from Hugging Face after you agree, and checked against its published checksum.
+- **Transitions**: cross-dissolve, dip to black, dip to white, four wipes and two pushes between clips on the main track. Pick one from the library (it lands on the selected cut, or the one nearest the playhead), set its length up to 3 seconds in the Transition tab, or use it on every cut at once. A transition plays across the cut, half before and half after, and holds the first or last frame when a clip has no extra footage. Preview and export use the same timing and easing.
 - **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
 - **Undo / redo** for every edit, including whole drags.
 - **Missing files**: if a file was moved, its card in the library offers **Find file…** to point the project at its new place.
@@ -102,7 +103,6 @@ src-tauri/src/
 
 ## Roadmap
 
-- Transitions between clips (cross-dissolve, wipes)
 - Keyframe animation for position, scale and opacity
 - Translations
 

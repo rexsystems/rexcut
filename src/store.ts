@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { FfmpegStatus } from "./api";
-import type { Clip, Media, MediaPatch, Project, TextStyle, Track, TrackKind } from "./types";
+import type { Clip, Media, MediaPatch, Project, TextStyle, Track, TrackKind, Transition } from "./types";
 import {
   DEFAULT_TEXT,
   MIN_CLIP,
@@ -128,6 +128,12 @@ interface Actions {
   renameTextPreset: (id: string, name: string) => void;
   /** Gives the selected text clips a saved look, keeping their words. */
   applyTextPreset: (id: string, clipIds: string[]) => void;
+  /** Sets or removes the transition into a main-track clip. */
+  setTransition: (clipId: string, t: Transition | null) => void;
+  /** Puts a transition on the main-track cut nearest the playhead; returns false when there is no cut. */
+  transitionAtPlayhead: (t: Transition) => boolean;
+  /** Puts the same transition on every cut of the main track. */
+  transitionAllCuts: (t: Transition | null) => void;
   /** Puts auto captions on their own text track, replacing captions made earlier. */
   setCaptions: (lines: { start: number; end: number; text: string; words: { text: string; start: number; end: number }[] }[], style: Partial<TextStyle>, y: number) => void;
   /** Changes the look or height of every auto caption, keeping their words. */
@@ -198,6 +204,10 @@ function normalize(p: Project) {
   for (const t of p.tracks) {
     if (t.main) packTrack(t);
     else t.clips.sort((a, b) => a.start - b.start);
+    // Transitions live on the main track, between two clips.
+    t.clips.forEach((c, i) => {
+      if (c.transition && (!t.main || i === 0)) delete c.transition;
+    });
   }
 }
 
@@ -546,6 +556,38 @@ export const useStore = create<Store>((set, get) => ({
     const ids = new Set(clipIds);
     get().update((p) => {
       for (const t of p.tracks) for (const c of t.clips) if (ids.has(c.id) && c.text) c.text = { ...c.text, ...preset.style };
+    });
+  },
+
+  setTransition(clipId, tr) {
+    get().update((p) => {
+      const f = findClip(p, clipId);
+      if (!f || !f.track.main || f.index === 0) return;
+      if (tr) f.clip.transition = { ...tr };
+      else delete f.clip.transition;
+    });
+  },
+
+  transitionAtPlayhead(tr) {
+    const s = get();
+    const main = s.project.tracks.find((t) => t.main);
+    if (!main || main.clips.length < 2) return false;
+    let best = -1;
+    for (let i = 1; i < main.clips.length; i++) if (best < 0 || Math.abs(main.clips[i].start - s.time) < Math.abs(main.clips[best].start - s.time)) best = i;
+    const id = main.clips[best].id;
+    get().setTransition(id, tr);
+    set({ selection: [id] });
+    return true;
+  },
+
+  transitionAllCuts(tr) {
+    get().update((p) => {
+      const main = p.tracks.find((t) => t.main);
+      main?.clips.forEach((c, i) => {
+        if (i === 0) return;
+        if (tr) c.transition = { ...tr };
+        else delete c.transition;
+      });
     });
   },
 
