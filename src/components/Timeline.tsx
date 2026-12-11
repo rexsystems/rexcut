@@ -294,6 +294,7 @@ export function Timeline() {
           <div className="marquee" aria-hidden="true" />
         </div>
       </div>
+      <StatusBar />
       <DragTipView />
     </section>
   );
@@ -1487,5 +1488,33 @@ function Playhead({ zoom }: { zoom: number }) {
     <div className="playhead" style={{ transform: `translateX(${HEAD_W + time * zoom}px)` }}>
       <div className="playhead-grip" onPointerDown={onPointerDown} data-tip="Drag to scrub" aria-hidden="true" />
     </div>
+  );
+}
+
+/** One line under the timeline that says what the current tool does and what is selected. */
+function StatusBar() {
+  const tool = useStore((s) => s.tool);
+  const count = useStore((s) => s.selection.length);
+  const span = useStore((s) => (s.selection.length ? edit.spanOf(s.project, s.selection) : null));
+  const total = useStore((s) => projectDuration(s.project));
+  const range = useStore((s) => s.project.range);
+  const fps = useStore((s) => s.project.fps);
+  const rate = useStore((s) => (s.playing ? s.rate : 0));
+  const info = TOOLS.find((t) => t.id === tool)!;
+  const Icon = TOOL_ICONS[tool];
+  return (
+    <footer className="timeline-status" aria-label="Timeline status">
+      <span className="st-tool">
+        <Icon />
+        <b>{info.name}</b>
+        <span className="st-hint">{info.hint}</span>
+      </span>
+      <span className="st-sel">{count ? `${count} clip${count === 1 ? "" : "s"} selected${span ? ` · ${formatTime(span.end - span.start, fps)}` : ""}` : "Click a clip to select it, or drag on empty space to select several"}</span>
+      <span className="st-right">
+        {rate !== 0 && rate !== 1 && <b className="st-rate">{rate > 0 ? "▶" : "◀"} {Math.abs(rate)}×</b>}
+        {range && <span className="st-range">In–out {formatTime(range.end - range.start, fps)}</span>}
+        <span>Length {formatTime(total, fps)}</span>
+      </span>
+    </footer>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { CLIP_COLORS } from "../lib/edit";
 import { useStore } from "../store";
 import type { Clip, KeyProp, Media, Project, TextStyle, TransitionKind } from "../types";
 import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip } from "../lib/timeline";
@@ -63,10 +64,7 @@ export function Inspector() {
       {clip ? (
         <ClipInspector key={clip.id} clip={clip} tab={tab} setTab={setTab} />
       ) : selection.length > 1 ? (
-        <div className="panel-body">
-          <h2 className="panel-title">{selection.length} clips selected</h2>
-          <p className="muted">Move them together by dragging any of them. Split, copy, link, change speed or colour, or delete them together with a right-click on the timeline. Pick a filter for all of them in Filters on the left.</p>
-        </div>
+        <MultiInspector ids={selection} />
       ) : (
         <ProjectInspector />
       )}
@@ -631,6 +629,60 @@ function ProjectInspector() {
         <button className="btn small" onClick={() => useStore.getState().set({ helpOpen: true })}>
           All shortcuts <kbd>?</kbd>
         </button>
+      </Section>
+    </div>
+  );
+}
+
+const MULTI_SPEEDS = [0.5, 1, 1.5, 2];
+
+/** Several clips selected: the actions that make sense for all of them at once. */
+function MultiInspector({ ids }: { ids: string[] }) {
+  const linked = useStore((s) => ids.some((id) => findClip(s.project, id)?.clip.linkId));
+  const s = useStore.getState();
+  return (
+    <div className="panel-body">
+      <h2 className="panel-title">{ids.length} clips selected</h2>
+      <p className="muted small">Drag any of them on the timeline and they all move together. Changes here apply to every selected clip.</p>
+      <Section title="Together">
+        <div className="multi-actions">
+          <button className="btn small" onClick={linked ? s.unlinkSelected : s.linkSelected}>
+            {linked ? "Unlink" : "Link together"}
+          </button>
+          <button className="btn small" onClick={s.duplicateSelected}>
+            Duplicate
+          </button>
+          <button className="btn small" onClick={s.markSelection}>
+            Mark in–out
+          </button>
+        </div>
+      </Section>
+      <Section title="Speed">
+        <div className="chips" role="group" aria-label="Speed for all selected clips">
+          {MULTI_SPEEDS.map((v) => (
+            <button key={v} className="chip" onClick={() => s.setSpeed(ids, v)}>
+              {v}×
+            </button>
+          ))}
+        </div>
+      </Section>
+      <Section title="Colour label">
+        <div className="swatch-row" role="group" aria-label="Colour label for all selected clips">
+          <button className="ctx-swatch none" aria-label="No colour" title="No colour" onClick={() => s.setClipColor(ids, undefined)} />
+          {CLIP_COLORS.map((c) => (
+            <button key={c} className="ctx-swatch" style={{ background: c }} aria-label={`Colour ${c}`} title="Colour label" onClick={() => s.setClipColor(ids, c)} />
+          ))}
+        </div>
+      </Section>
+      <Section title="Remove">
+        <div className="multi-actions">
+          <button className="btn small" onClick={s.rippleDeleteSelected} title="Delete and close the gaps they leave">
+            Ripple delete
+          </button>
+          <button className="btn small danger" onClick={s.deleteSelected}>
+            Delete {ids.length} clips
+          </button>
+        </div>
       </Section>
     </div>
   );

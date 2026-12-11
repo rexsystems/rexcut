@@ -140,7 +140,7 @@ const STOPS: Stop[] = [
     title: "The timeline",
     body: (
       <>
-        Drag media down here. The <b>main track</b> keeps clips back to back, so there are never gaps. Drag a clip's edges to trim it and press <kbd>S</kbd> to split at the playhead.
+        Drag media down here, from the library or straight from your computer. The <b>main track</b> keeps clips back to back, so there are never gaps. Drag a clip's edges to trim it and press <kbd>S</kbd> to split. The tools on the left of its toolbar (cut, ripple, roll, slip, slide) each say what they do when you point at them, and right-click works on everything.
       </>
     ),
   },

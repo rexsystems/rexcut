@@ -2983,6 +2983,9 @@ kbd {
 
 .timeline-toolbar {
   height: 42px;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 4px;
   padding: 0 10px;
   background: var(--panel);
@@ -3608,4 +3611,82 @@ body.reorder-line::after {
   .panel.inspector.flash {
     animation: none;
   }
+}
+
+/* Status line under the timeline */
+.timeline-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 26px;
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.st-tool {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.st-tool svg {
+  color: var(--accent);
+  flex: none;
+}
+.st-tool b {
+  color: var(--text);
+}
+.st-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-sel {
+  flex: none;
+  color: var(--text);
+}
+.st-right {
+  margin-left: auto;
+  display: flex;
+  gap: 14px;
+  flex: none;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.st-range {
+  color: #3fb6ff;
+}
+.st-rate {
+  color: var(--accent);
+}
+@media (max-width: 1100px) {
+  .st-hint {
+    display: none;
+  }
+}
+
+/* Several clips selected */
+.multi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.btn.danger {
+  color: var(--danger);
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+.swatch-row {
+  display: flex;
+  gap: 6px;
+}
+.swatch-row .ctx-swatch {
+  width: 22px;
+  height: 22px;
 }
