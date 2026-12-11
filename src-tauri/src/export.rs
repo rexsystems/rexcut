@@ -304,14 +304,14 @@ fn pick_encoder(ff: &Ffmpeg, req: &ExportRequest, hw: &HardwareSupport) -> Resul
 
 /// Collects inputs, reusing one input when the same file segment feeds both a video layer and an audio clip.
 #[derive(Default)]
-struct Inputs {
-    args: Vec<OsString>,
+pub(crate) struct Inputs {
+    pub(crate) args: Vec<OsString>,
     index: HashMap<String, usize>,
     count: usize,
 }
 
 impl Inputs {
-    fn add(&mut self, key: String, args: Vec<OsString>) -> usize {
+    pub(crate) fn add(&mut self, key: String, args: Vec<OsString>) -> usize {
         if let Some(&i) = self.index.get(&key) {
             return i;
         }
@@ -323,7 +323,7 @@ impl Inputs {
     }
 }
 
-fn f(v: f64) -> String {
+pub(crate) fn f(v: f64) -> String {
     format!("{:.6}", v).trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
@@ -358,6 +358,45 @@ fn contain(sw: u32, sh: u32, w: u32, h: u32) -> (f64, f64) {
 
 fn even(v: f64) -> u32 {
     ((v.round() as u32).max(2) + 1) & !1
+}
+
+/// Mixes the audio clips into `[aout]`: 48 kHz stereo, exactly `total` seconds long.
+/// Shared by the exporter and by captions, which transcribe the same mix.
+pub(crate) fn audio_graph(inputs: &mut Inputs, audio: &[AudioClip], total: f64, graph: &mut String) -> Result<()> {
+    writeln!(graph, "anullsrc=r=48000:cl=stereo,atrim=0:{}[asil];", f(total))?;
+    let mut mix = vec!["[asil]".to_string()];
+    for (n, a) in audio.iter().enumerate() {
+        if a.duration <= 0.0 || a.start >= total || a.volume <= 0.0 {
+            continue;
+        }
+        let dur = a.duration.min(total - a.start);
+        let speed = a.speed.clamp(0.05, 100.0);
+        let src_dur = dur * speed;
+        let idx = inputs.add(
+            format!("{}|{}|{}", a.path, f(a.in_point), f(src_dur)),
+            vec!["-ss".into(), f(a.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), a.path.clone().into()],
+        );
+        let mut chain = format!("[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,");
+        let tempo = atempo_chain(speed);
+        if !tempo.is_empty() {
+            write!(chain, "{tempo},")?;
+        }
+        write!(chain, "atrim=0:{},volume={},", f(dur), f(a.volume.clamp(0.0, 10.0)))?;
+        if a.fade_in > 0.0 {
+            write!(chain, "afade=t=in:st=0:d={},", f(a.fade_in.min(dur)))?;
+        }
+        if a.fade_out > 0.0 {
+            let d = a.fade_out.min(dur);
+            write!(chain, "afade=t=out:st={}:d={},", f(dur - d), f(d))?;
+        }
+        let ms = (a.start * 1000.0).round() as i64;
+        writeln!(chain, "adelay={ms}:all=1[a{n}];")?;
+        graph.push_str(&chain);
+        mix.push(format!("[a{n}]"));
+    }
+    writeln!(graph, "{}amix=inputs={}:normalize=0:dropout_transition=0,atrim=0:{}[aout]", mix.join(""), mix.len(), f(total))?;
+
+    Ok(())
 }
 
 /// Builds the ffmpeg argument list and filter graph. Split out from `run` so it can be unit-tested.
@@ -455,38 +494,7 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
     }
     writeln!(graph, "[{last}]{}[vout];", enc.tail_filter)?;
 
-    writeln!(graph, "anullsrc=r=48000:cl=stereo,atrim=0:{}[asil];", f(total))?;
-    let mut mix = vec!["[asil]".to_string()];
-    for (n, a) in req.audio.iter().enumerate() {
-        if a.duration <= 0.0 || a.start >= total || a.volume <= 0.0 {
-            continue;
-        }
-        let dur = a.duration.min(total - a.start);
-        let speed = a.speed.clamp(0.05, 100.0);
-        let src_dur = dur * speed;
-        let idx = inputs.add(
-            format!("{}|{}|{}", a.path, f(a.in_point), f(src_dur)),
-            vec!["-ss".into(), f(a.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), a.path.clone().into()],
-        );
-        let mut chain = format!("[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,");
-        let tempo = atempo_chain(speed);
-        if !tempo.is_empty() {
-            write!(chain, "{tempo},")?;
-        }
-        write!(chain, "atrim=0:{},volume={},", f(dur), f(a.volume.clamp(0.0, 10.0)))?;
-        if a.fade_in > 0.0 {
-            write!(chain, "afade=t=in:st=0:d={},", f(a.fade_in.min(dur)))?;
-        }
-        if a.fade_out > 0.0 {
-            let d = a.fade_out.min(dur);
-            write!(chain, "afade=t=out:st={}:d={},", f(dur - d), f(d))?;
-        }
-        let ms = (a.start * 1000.0).round() as i64;
-        writeln!(chain, "adelay={ms}:all=1[a{n}];")?;
-        graph.push_str(&chain);
-        mix.push(format!("[a{n}]"));
-    }
-    writeln!(graph, "{}amix=inputs={}:normalize=0:dropout_transition=0,atrim=0:{}[aout]", mix.join(""), mix.len(), f(total))?;
+    audio_graph(&mut inputs, &req.audio, total, &mut graph)?;
 
     let out_ext = Path::new(&req.output).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let audio_codec: &[&str] = match (out_ext.as_str(), req.codec) {

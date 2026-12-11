@@ -41,8 +41,17 @@ export type MediaPatch = Partial<Media> & { id: string };
 export type ClipKind = "video" | "image" | "audio" | "text";
 export type TrackKind = "visual" | "audio" | "text";
 
+/** One spoken word of a caption, in seconds from the start of its clip. */
+export interface CaptionWord {
+  text: string;
+  start: number;
+  end: number;
+}
+
 export interface TextStyle {
   content: string;
+  /** Word timings from auto captions; kept while the words still match `content`. */
+  words?: CaptionWord[];
   /** Font size in px relative to a 1080 px short side; scales with the output resolution. */
   size: number;
   color: string;
@@ -87,6 +96,8 @@ export interface Track {
   kind: TrackKind;
   /** The main track is magnetic: its clips always sit back to back from 0. */
   main?: boolean;
+  /** Made by auto captions; replaced when captions are made again. */
+  captions?: boolean;
   muted: boolean;
   hidden: boolean;
   clips: Clip[];

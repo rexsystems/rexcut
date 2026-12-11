@@ -24,10 +24,25 @@ export const CODECS: { id: Codec; label: string; ext: string; note: string }[] =
   { id: "prores", label: "ProRes 422", ext: "mov", note: "Editing master, very large files" },
 ];
 
+/** Every audible clip on the timeline, in the shape the Rust audio mixer takes. Export and captions share it. */
+export function audioClips(p: Project, media: Record<string, Media>) {
+  const audio: unknown[] = [];
+  for (const track of p.tracks) {
+    if (track.muted) continue;
+    for (const c of track.clips) {
+      const m = c.mediaId ? media[c.mediaId] : undefined;
+      if (m && !m.missing && m.hasAudio && (c.kind === "video" || c.kind === "audio") && c.volume > 0) {
+        audio.push({ path: m.path, start: c.start, duration: c.duration, inPoint: c.inPoint, speed: c.speed, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut });
+      }
+    }
+  }
+  return audio;
+}
+
 /** Flattens the timeline into what the Rust exporter needs: layers bottom-to-top plus audio clips. */
 export async function buildExportRequest(p: Project, media: Record<string, Media>, s: ExportSettings) {
   const layers: unknown[] = [];
-  const audio: unknown[] = [];
+  const audio = audioClips(p, media);
 
   for (let i = p.tracks.length - 1; i >= 0; i--) {
     const track = p.tracks[i];
@@ -58,9 +73,6 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
         } else if (m && (c.kind === "video" || c.kind === "image")) {
           layers.push({ ...common, kind: c.kind, path: m.path, srcWidth: m.width, srcHeight: m.height });
         }
-      }
-      if (m && m.hasAudio && !track.muted && (c.kind === "video" || c.kind === "audio") && c.volume > 0) {
-        audio.push({ path: m.path, start: c.start, duration: c.duration, inPoint: c.inPoint, speed: c.speed, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut });
       }
     }
   }

@@ -137,7 +137,23 @@ export function splitClip(c: Clip, at: number): [Clip, Clip] | null {
     fadeIn: 0,
     text: c.text ? { ...c.text } : undefined,
   };
+  // Caption words follow the cut: each half keeps the words spoken during it, and the words change to match.
+  if (c.text && wordsMatch(c.text)) {
+    const before = c.text.words.filter((w) => (w.start + w.end) / 2 < offset);
+    const after = c.text.words.filter((w) => (w.start + w.end) / 2 >= offset).map((w) => ({ ...w, start: Math.max(0, w.start - offset), end: w.end - offset }));
+    if (before.length && after.length) {
+      left.text = { ...c.text, words: before, content: before.map((w) => w.text).join(" ") };
+      right.text = { ...c.text, words: after, content: after.map((w) => w.text).join(" ") };
+    }
+  }
   return [left, right];
+}
+
+/** Caption word timings are only trusted while the words on screen are still the words that were spoken. */
+export function wordsMatch(t: TextStyle): t is TextStyle & { words: NonNullable<TextStyle["words"]> } {
+  if (!t.words?.length) return false;
+  const shown = t.content.trim().split(/\s+/);
+  return shown.length === t.words.length && t.words.every((w, i) => w.text === shown[i]);
 }
 
 /** Fade multiplier (0..1) at time `t` on the timeline. */

@@ -128,6 +128,11 @@ interface Actions {
   renameTextPreset: (id: string, name: string) => void;
   /** Gives the selected text clips a saved look, keeping their words. */
   applyTextPreset: (id: string, clipIds: string[]) => void;
+  /** Puts auto captions on their own text track, replacing captions made earlier. */
+  setCaptions: (lines: { start: number; end: number; text: string; words: { text: string; start: number; end: number }[] }[], style: Partial<TextStyle>, y: number) => void;
+  /** Changes the look or height of every auto caption, keeping their words. */
+  restyleCaptions: (patch: { style?: Partial<TextStyle>; y?: number }) => void;
+  removeCaptions: () => void;
   /** Adds several library items one after another: visuals to the end of the main track, sounds to an audio track. */
   appendMedia: (ids: string[]) => void;
   deleteSelected: () => void;
@@ -542,6 +547,42 @@ export const useStore = create<Store>((set, get) => ({
     get().update((p) => {
       for (const t of p.tracks) for (const c of t.clips) if (ids.has(c.id) && c.text) c.text = { ...c.text, ...preset.style };
     });
+  },
+
+  setCaptions(lines, style, y) {
+    get().update((p) => {
+      p.tracks = p.tracks.filter((t) => !t.captions);
+      const track = { ...newTrack("text"), captions: true };
+      for (const l of lines) {
+        const clip: Clip = {
+          ...baseClip("text", l.start, Math.max(MIN_CLIP, l.end - l.start)),
+          y,
+          text: { ...DEFAULT_TEXT, ...style, content: l.text, words: l.words.map((w) => ({ text: w.text, start: w.start - l.start, end: w.end - l.start })) },
+        };
+        track.clips.push(clip);
+      }
+      p.tracks.unshift(track);
+    });
+    set({ selection: [] });
+  },
+
+  restyleCaptions({ style, y }) {
+    get().update((p) => {
+      for (const t of p.tracks) {
+        if (!t.captions) continue;
+        for (const c of t.clips) {
+          if (style && c.text) c.text = { ...c.text, ...style, content: c.text.content, words: c.text.words };
+          if (y !== undefined) c.y = y;
+        }
+      }
+    });
+  },
+
+  removeCaptions() {
+    get().update((p) => {
+      p.tracks = p.tracks.filter((t) => !t.captions);
+    });
+    set({ selection: [] });
   },
 
   appendMedia(ids) {

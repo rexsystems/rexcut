@@ -6,14 +6,16 @@ import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
 import { findClip } from "../lib/timeline";
 import type { Media, TextStyle } from "../types";
 import { FONT_STACKS } from "../engine/draw";
-import { IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTrash } from "./Icons";
+import { CaptionsPanel } from "./CaptionsPanel";
+import { IconCaptions, IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTrash } from "./Icons";
 
-type Category = "media" | "audio" | "text" | "filters";
+type Category = "media" | "audio" | "text" | "captions" | "filters";
 
 const CATEGORIES: { id: Category; label: string; icon: ReactNode }[] = [
   { id: "media", label: "Media", icon: <IconFilm /> },
   { id: "audio", label: "Audio", icon: <IconMusic /> },
   { id: "text", label: "Text", icon: <IconText /> },
+  { id: "captions", label: "Captions", icon: <IconCaptions /> },
   { id: "filters", label: "Filters", icon: <IconFilter /> },
 ];
 
@@ -61,6 +63,7 @@ export function MediaPanel() {
         {cat === "media" && <MediaBin />}
         {cat === "audio" && <AudioBin />}
         {cat === "text" && <TextPresets />}
+        {cat === "captions" && <CaptionsPanel />}
         {cat === "filters" && <Filters />}
       </div>
     </section>

@@ -199,6 +199,12 @@ export const IconDetach = () => (
   </Svg>
 );
 /** Three overlapping lenses: colour filters stacked on the picture. */
+export const IconCaptions = () => (
+  <Svg>
+    <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="2" />
+    <path d="M7 6.6a1.7 1.7 0 1 0 0 2.8M11.6 6.6a1.7 1.7 0 1 0 0 2.8" />
+  </Svg>
+);
 export const IconFilter = () => (
   <Svg>
     <circle cx="6" cy="6.2" r="3.6" />

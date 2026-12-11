@@ -6,6 +6,7 @@
 // Free Software Foundation, either version 3 of the License, or (at your
 // option) any later version. See the LICENSE file for details.
 
+mod captions;
 mod export;
 mod ffmpeg;
 mod media;
@@ -30,6 +31,7 @@ struct AppState {
     jobs: Arc<tokio::sync::Semaphore>,
     hardware: OnceCell<HardwareSupport>,
     export_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    captions_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl AppState {
@@ -105,6 +107,53 @@ async fn export_video(app: tauri::AppHandle, state: State<'_, AppState>, request
 #[tauri::command]
 fn cancel_export(state: State<'_, AppState>) {
     if let Some(c) = state.export_cancel.lock().as_ref() {
+        c.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn caption_models() -> Vec<captions::ModelInfo> {
+    captions::list_models()
+}
+
+/// Starts a captions job, refusing a second one while the first runs.
+fn caption_job(state: &AppState) -> Result<Arc<AtomicBool>, String> {
+    let mut slot = state.captions_cancel.lock();
+    if slot.is_some() {
+        return Err("captions are already being made".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *slot = Some(cancel.clone());
+    Ok(cancel)
+}
+
+/// Downloads a speech model. Only called after the user agreed to the download in the UI.
+#[tauri::command]
+async fn download_caption_model(app: tauri::AppHandle, state: State<'_, AppState>, model: captions::Model) -> Result<(), String> {
+    let cancel = caption_job(&state)?;
+    let res = captions::download_model(model, cancel, |p| {
+        let _ = app.emit("caption-progress", captions::CaptionProgress { phase: "download", progress: p });
+    })
+    .await;
+    *state.captions_cancel.lock() = None;
+    res.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn transcribe_captions(app: tauri::AppHandle, state: State<'_, AppState>, request: captions::TranscribeRequest) -> Result<Vec<captions::Caption>, String> {
+    let ff = state.ffmpeg().await?;
+    let cancel = caption_job(&state)?;
+    let res = captions::transcribe(ff, request, cancel, move |p| {
+        let _ = app.emit("caption-progress", captions::CaptionProgress { phase: "transcribe", progress: p });
+    })
+    .await;
+    *state.captions_cancel.lock() = None;
+    res.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_captions(state: State<'_, AppState>) {
+    if let Some(c) = state.captions_cancel.lock().as_ref() {
         c.store(true, Ordering::Relaxed);
     }
 }
@@ -199,6 +248,7 @@ pub fn run() {
                 jobs: Arc::new(tokio::sync::Semaphore::new((workers / 4).clamp(1, 3))),
                 hardware: OnceCell::new(),
                 export_cancel: Mutex::new(None),
+                captions_cancel: Mutex::new(None),
             });
             Ok(())
         })
@@ -208,6 +258,10 @@ pub fn run() {
             detect_hardware,
             export_video,
             cancel_export,
+            caption_models,
+            download_caption_model,
+            transcribe_captions,
+            cancel_captions,
             save_project,
             load_project,
             list_projects,

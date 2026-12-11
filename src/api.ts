@@ -28,6 +28,37 @@ export interface ExportProgress {
   etaSeconds?: number | null;
 }
 
+export type CaptionModelId = "tiny" | "base" | "small";
+
+export interface CaptionModel {
+  id: CaptionModelId;
+  sizeMb: number;
+  downloaded: boolean;
+}
+
+export interface CaptionLine {
+  start: number;
+  end: number;
+  text: string;
+  /** Times are in seconds on the timeline. */
+  words: { text: string; start: number; end: number }[];
+}
+
+export interface TranscribeRequest {
+  audio: unknown[];
+  duration: number;
+  model: CaptionModelId;
+  language: string;
+  translate: boolean;
+  maxWords: number;
+  maxSeconds: number;
+}
+
+export interface CaptionProgress {
+  phase: "download" | "transcribe";
+  progress: number;
+}
+
 export const isDesktop = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 let capsCache: PlaybackCaps | null = null;
@@ -70,6 +101,10 @@ const desktopApi = {
   deleteProject: (path: string) => invoke<void>("delete_project", { path }),
   duplicateProject: (path: string) => invoke<string>("duplicate_project", { path }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  captionModels: () => invoke<CaptionModel[]>("caption_models"),
+  downloadCaptionModel: (model: CaptionModelId) => invoke<void>("download_caption_model", { model }),
+  transcribeCaptions: (request: TranscribeRequest) => invoke<CaptionLine[]>("transcribe_captions", { request }),
+  cancelCaptions: () => invoke<void>("cancel_captions"),
 };
 
 /**
@@ -158,6 +193,10 @@ function browserApi(): typeof desktopApi {
       return out;
     },
     revealPath: needsDesktop,
+    captionModels: async () => [],
+    downloadCaptionModel: needsDesktop,
+    transcribeCaptions: needsDesktop,
+    cancelCaptions: async () => {},
   };
 }
 
@@ -171,6 +210,11 @@ export function onMediaUpdate(cb: (p: MediaPatch) => void): Promise<UnlistenFn> 
 export function onExportProgress(cb: (p: ExportProgress) => void): Promise<UnlistenFn> {
   if (!isDesktop()) return Promise.resolve(() => {});
   return listen<ExportProgress>("export-progress", (e) => cb(e.payload));
+}
+
+export function onCaptionProgress(cb: (p: CaptionProgress) => void): Promise<UnlistenFn> {
+  if (!isDesktop()) return Promise.resolve(() => {});
+  return listen<CaptionProgress>("caption-progress", (e) => cb(e.payload));
 }
 
 export const MEDIA_EXTENSIONS = [

@@ -15,6 +15,7 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 - **Library**: Media, Audio, Text and Filters side by side. Filters preview on the selected clip's own frame and use only brightness, contrast and saturation, so the export matches the preview.
 - **Clip properties**, grouped in tabs: Fit or Fill the frame, scale, position, rotation, mirror, opacity, brightness, contrast, saturation, speed presets and custom speed (0.1× to 10×, with pitch-preserving audio), volume up to 400%, fade in and out.
 - **Text**: presets, six font families, size, color, outline, background box, alignment. **Save your own styles** (font, size, colors, outline, box) from the Text tab and reuse them in any project: add them from the library or apply them to an existing text without touching its words. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
+- **Auto captions**: the Captions tab listens to your timeline and writes timed captions in about 100 languages (or translates them into English), as editable text clips on their own track. Pick the line length (one word at a time, short lines or sentences), a look and a place, then restyle or move all of them at once. Speech recognition runs on your computer with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); the speech model (75 to 466 MB, your choice of speed or accuracy) is downloaded once from Hugging Face after you agree, and checked against its published checksum.
 - **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
 - **Undo / redo** for every edit, including whole drags.
 - **Missing files**: if a file was moved, its card in the library offers **Find file…** to point the project at its new place.
@@ -55,7 +56,7 @@ RexCut looks for `ffmpeg` and `ffprobe` in this order: the folder in the `REXCUT
 
 ## Build from source
 
-Requirements: Rust (stable), Node.js 20+, pnpm, and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, Xcode command line tools on macOS, `webkit2gtk-4.1` on Linux).
+Requirements: Rust (stable), Node.js 20+, pnpm, CMake and a C/C++ compiler with Clang available (to build whisper.cpp for captions), and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, Xcode command line tools on macOS, `webkit2gtk-4.1` on Linux).
 
 ```sh
 pnpm install
@@ -103,7 +104,6 @@ src-tauri/src/
 
 - Transitions between clips (cross-dissolve, wipes)
 - Keyframe animation for position, scale and opacity
-- Auto captions
 - Translations
 
 ## License
