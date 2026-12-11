@@ -129,7 +129,7 @@ pub async fn download_model(m: Model, cancel: Arc<AtomicBool>, mut on_progress: 
     }
     file.flush().await?;
     drop(file);
-    let sha = format!("{:x}", hasher.finalize());
+    let sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if sha != expected_sha || (expected_size > 0 && got != expected_size) {
         let _ = std::fs::remove_file(&part);
         bail!("the downloaded speech model is damaged (checksum mismatch); please try again");
