@@ -1,7 +1,8 @@
-import type { Clip, Media, Project } from "../types";
+import type { Clip, KeyProp, Keyframe, Media, Project } from "../types";
 import { clipHandles, cutBefore, overlaps, projectDuration } from "../lib/timeline";
 import { textToPng } from "./draw";
-import { KEY_PROPS, keysOf, maxScale } from "../lib/keyframes";
+import { KEY_PROPS, keysOf, maxScale, propAt } from "../lib/keyframes";
+import { POP, popAlpha, popScale, stateChanges, type TextState } from "../lib/textAnim";
 
 /** How much bigger than the canvas a moving text is drawn; the same limits as `oversample` in export.rs. */
 const oversample = (s: number) => Math.min(2, Math.max(1, s));
@@ -21,6 +22,24 @@ function keyframesFor(c: Clip) {
     if (k) out[p] = k.map((x) => ({ t: x.t, v: x.v, ease: x.ease ?? "smooth" }));
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** The pop-in folded into scale and opacity keyframes, sampled once per frame, so FFmpeg draws it exactly as the preview does. */
+function withPop(c: Clip, fps: number): Clip {
+  const out: Clip = { ...c, keyframes: { ...(c.keyframes ?? {}) } };
+  const props: [KeyProp, (t: number) => number][] = [
+    ["scale", popScale],
+    ["opacity", popAlpha],
+  ];
+  for (const [prop, factor] of props) {
+    const keys: Keyframe[] = [];
+    for (let f = 0; f / fps < POP; f++) keys.push({ t: f / fps, v: propAt(c, prop, c.start + f / fps) * factor(f / fps), ease: "linear" });
+    const own = keysOf(c, prop) ?? [];
+    const before = own.filter((x) => x.t <= POP);
+    keys.push({ t: POP, v: propAt(c, prop, c.start + POP), ease: before.length ? (before[before.length - 1].ease ?? "smooth") : "linear" });
+    out.keyframes![prop] = [...keys, ...own.filter((x) => x.t > POP + 1e-6)];
+  }
+  return out;
 }
 
 const moves = (c: Clip) => !!(keysOf(c, "x") || keysOf(c, "y") || keysOf(c, "scale") || keysOf(c, "rotation"));
@@ -102,16 +121,29 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
       };
       if (c.kind === "text") {
         // Text is drawn by the same code as the preview. Still text carries its place, size, angle,
-        // mirror and opacity in the picture; moving text is drawn plain and FFmpeg moves it.
-        const animatedOpacity = !!keysOf(c, "opacity");
-        if (moves(c)) {
-          const k = oversample(maxScale(c));
-          const [pw, ph] = padded(s.width, s.height, k);
-          const plain = { ...c, x: 0, y: 0, rotation: 0, scale: 1, opacity: animatedOpacity ? 1 : c.opacity };
-          layers.push({ ...common, kind: "frame", png: await textToPng(plain, s.width, s.height, { width: pw, height: ph, scale: k }), frameScale: k, opacity: 1, flipH: false, speed: 1, inPoint: 0 });
-        } else {
-          layers.push({ ...common, kind: "frame", png: await textToPng(animatedOpacity ? { ...c, opacity: 1 } : c, s.width, s.height), opacity: 1, flipH: false, speed: 1, inPoint: 0 });
-        }
+        // mirror and opacity in the picture; moving text (keyframes or a pop-in) is drawn plain and
+        // FFmpeg moves it. Word animations become a run of pictures, one for each change.
+        const tc = c.text?.anim?.pop ? withPop(c, s.fps) : c;
+        const plainOpacity = keysOf(tc, "opacity") ? 1 : tc.opacity;
+        const k = moves(tc) ? oversample(maxScale(tc)) : 0;
+        const [pw, ph] = padded(s.width, s.height, k || 1);
+        const draw = (st: TextState | null) =>
+          k ? textToPng({ ...tc, x: 0, y: 0, rotation: 0, scale: 1, opacity: plainOpacity }, s.width, s.height, { width: pw, height: ph, scale: k }, st) : textToPng({ ...tc, opacity: plainOpacity }, s.width, s.height, null, st);
+        const changes = stateChanges(c, s.fps);
+        const pngs: string[] = [];
+        for (const ch of changes) pngs.push(await draw(ch.state));
+        layers.push({
+          ...common,
+          keyframes: keyframesFor(tc),
+          kind: "frame",
+          png: pngs[0],
+          states: changes.length > 1 ? changes.map((ch, i) => ({ at: lead + ch.at, png: pngs[i] })) : [],
+          frameScale: k || 1,
+          opacity: 1,
+          flipH: false,
+          speed: 1,
+          inPoint: 0,
+        });
       } else if (m && c.kind === "image") {
         layers.push({ ...common, kind: c.kind, path: m.path, srcWidth: m.width, srcHeight: m.height });
       } else if (m && c.kind === "video") {

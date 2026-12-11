@@ -3,6 +3,7 @@ import type { Clip, Media, Project, Track } from "../types";
 import { clipEnd, clipHandles, cutBefore, cutProgress, fadeAt, projectDuration, type Cut } from "../lib/timeline";
 import { drawMedia, drawText } from "./draw";
 import { animated } from "../lib/keyframes";
+import { popAlpha, popScale, stateAt } from "../lib/textAnim";
 
 /** Re-seek a playing element only when it drifts further than this from the timeline clock. */
 const DRIFT = 0.18;
@@ -261,6 +262,11 @@ export class PreviewEngine {
         const out = cutBefore(track, i + 1);
         // Keyframed properties at this moment (held at their first and last values over transition handles).
         let shown = animated(clip, Math.max(clip.start, Math.min(t, clipEnd(clip))));
+        // Text that pops in grows and fades up over its first moment.
+        if (clip.kind === "text" && clip.text?.anim?.pop) {
+          const local = Math.max(0, t - clip.start);
+          shown = { ...shown, scale: shown.scale * popScale(local), opacity: shown.opacity * popAlpha(local) };
+        }
         let alpha = shown.opacity * fadeAt(clip, Math.max(clip.start, Math.min(t, clipEnd(clip) - 1e-6)));
         let clipRect: [number, number, number, number] | null = null;
         if (into) {
@@ -286,7 +292,7 @@ export class PreviewEngine {
           ctx.rect(...clipRect);
           ctx.clip();
         }
-        this.drawClip(shown, media, W, H);
+        this.drawClip(shown, media, W, H, t - clip.start);
         ctx.restore();
       });
       // Fade-to-colour transitions sit on top of the main track, under everything above it.
@@ -305,10 +311,10 @@ export class PreviewEngine {
     ctx.globalAlpha = 1;
   }
 
-  private drawClip(clip: Clip, media: Record<string, Media>, W: number, H: number) {
+  private drawClip(clip: Clip, media: Record<string, Media>, W: number, H: number, local: number) {
     const ctx = this.ctx;
     if (clip.kind === "text") {
-      drawText(ctx, clip, W, H);
+      drawText(ctx, clip, W, H, stateAt(clip, Math.max(0, Math.min(local, clip.duration))));
       return;
     }
     const m = clip.mediaId ? media[clip.mediaId] : undefined;

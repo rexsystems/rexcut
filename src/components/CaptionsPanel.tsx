@@ -3,7 +3,8 @@ import { useStore } from "../store";
 import { api, isDesktop, onCaptionProgress, type CaptionModel, type CaptionModelId, type CaptionProgress } from "../api";
 import { audioClips } from "../engine/export";
 import { projectDuration } from "../lib/timeline";
-import type { TextStyle } from "../types";
+import type { TextAnim, TextStyle } from "../types";
+import { TextAnimFields } from "./TextAnimFields";
 
 const LANGUAGES: [string, string][] = [
   ["auto", "Detect automatically"],
@@ -71,6 +72,8 @@ export function CaptionsPanel() {
   const [styleId, setStyleId] = useState("clean");
   const [place, setPlace] = useState<(typeof PLACES)[number]["id"]>(portrait ? "lower" : "bottom");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  // Captions highlight each word as it is spoken unless you choose otherwise.
+  const [anim, setAnim] = useState<TextAnim | undefined>({ words: "highlight", pop: true });
 
   useEffect(() => {
     api.captionModels().then(setModels, () => setModels([]));
@@ -92,7 +95,7 @@ export function CaptionsPanel() {
       setPhase({ kind: "error", message: "No speech was found in the timeline's sound." });
       return;
     }
-    setCaptions(lines, style, y);
+    setCaptions(lines, { ...style, anim }, y);
     setPhase({ kind: "idle" });
     toast("info", `Added ${lines.length} captions on their own track. Click one to change its words.`);
   };
@@ -203,6 +206,7 @@ export function CaptionsPanel() {
           </div>
 
           <StyleAndPlace styles={styles} styleId={styleId} place={place} onStyle={setStyleId} onPlace={setPlace} />
+          <TextAnimFields value={anim} onChange={setAnim} heading={(h) => <h3 className="lib-sub">{h}</h3>} />
 
           {phase.kind === "error" && (
             <p className="warn" role="alert">
@@ -231,6 +235,14 @@ export function CaptionsPanel() {
             onPlace={(id) => {
               setPlace(id);
               restyleCaptions({ y: PLACES.find((p) => p.id === id)!.y });
+            }}
+          />
+          <TextAnimFields
+            value={anim}
+            heading={(h) => <h3 className="lib-sub">{h}</h3>}
+            onChange={(a) => {
+              setAnim(a);
+              restyleCaptions({ style: { anim: a } });
             }}
           />
           <button className="btn small ghost" onClick={removeCaptions}>

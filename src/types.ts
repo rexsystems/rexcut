@@ -48,6 +48,17 @@ export interface CaptionWord {
   end: number;
 }
 
+/** How the words of a text come in: typed letter by letter, highlighted as they are spoken, or shown one at a time. */
+export type TextWordsAnim = "typewriter" | "highlight" | "reveal";
+
+export interface TextAnim {
+  /** Grows in with a small bounce over the first moment of the clip. */
+  pop?: boolean;
+  words?: TextWordsAnim;
+  /** Colour of the highlighted word. */
+  color?: string;
+}
+
 export interface TextStyle {
   content: string;
   /** Word timings from auto captions; kept while the words still match `content`. */
@@ -62,6 +73,7 @@ export interface TextStyle {
   stroke: number;
   strokeColor: string;
   background: string | null;
+  anim?: TextAnim;
 }
 
 export type TransitionKind = "dissolve" | "dipBlack" | "dipWhite" | "wipeLeft" | "wipeRight" | "wipeUp" | "wipeDown" | "pushLeft" | "pushRight";

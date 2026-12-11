@@ -214,6 +214,23 @@ pub struct Layer {
     /// (see `padded`), and the exporter moves it like any other layer.
     #[serde(default)]
     pub frame_scale: f64,
+    /// For a `Frame` layer whose picture changes (animated words): each picture and the layer time
+    /// it shows from. The first one starts at 0.
+    #[serde(default)]
+    pub states: Vec<FrameState>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct FrameState {
+    pub at: f64,
+    pub png: String,
+}
+
+fn write_png(work: &Path, name: &str, b64: &str) -> Result<PathBuf> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim_start_matches("data:image/png;base64,"))?;
+    let p = work.join(name);
+    std::fs::write(&p, bytes)?;
+    Ok(p)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -575,14 +592,24 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
                     vec!["-ss".into(), f(l.in_point).into(), "-t".into(), f(src_dur + 0.05).into(), "-i".into(), path.into()],
                 )
             }
+            LayerKind::Frame if l.states.len() > 1 => {
+                // A run of pictures, each shown until the next one starts.
+                let mut list = String::from("ffconcat version 1.0\n");
+                let mut last = PathBuf::new();
+                for (i, st) in l.states.iter().enumerate() {
+                    let p = write_png(work, &format!("layer_{n}_{i}.png"), &st.png)?;
+                    let until = l.states.get(i + 1).map_or(dur + 1.0, |next| next.at);
+                    writeln!(list, "file '{}'\nduration {}", p.to_string_lossy().replace('\'', "'\\''"), f((until - st.at.max(0.0)).max(0.001)))?;
+                    last = p;
+                }
+                writeln!(list, "file '{}'", last.to_string_lossy().replace('\'', "'\\''"))?;
+                let list_path = work.join(format!("layer_{n}.ffconcat"));
+                std::fs::write(&list_path, list)?;
+                inputs.add(format!("states{n}"), vec!["-f".into(), "concat".into(), "-safe".into(), "0".into(), "-i".into(), list_path.into()])
+            }
             LayerKind::Image | LayerKind::Frame => {
                 let path: PathBuf = match (&l.png, &l.path) {
-                    (Some(b64), _) => {
-                        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim_start_matches("data:image/png;base64,"))?;
-                        let p = work.join(format!("layer_{n}.png"));
-                        std::fs::write(&p, bytes)?;
-                        p
-                    }
+                    (Some(b64), _) => write_png(work, &format!("layer_{n}.png"), b64)?,
                     (None, Some(p)) => PathBuf::from(p),
                     _ => bail!("image layer without data"),
                 };
@@ -601,6 +628,7 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
                     write!(chain, "tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={},", f(hold_start), f(hold_end))?;
                 }
             }
+            LayerKind::Frame if l.states.len() > 1 => write!(chain, "fps={},setpts=PTS-STARTPTS,", f(fps))?,
             _ => chain.push_str("setpts=PTS-STARTPTS,"),
         }
         // Keyframed position, size or angle: the layer is drawn on a padded canvas-shaped frame
@@ -1063,5 +1091,62 @@ mod keyframe_tests {
         assert!(near(pixel(&ff, &out, 1.2, 240, 90).await, red_px), "ends on the right");
         assert!(near(pixel(&ff, &out, 1.2, 80, 90).await, green), "left side is empty again");
         assert!(near(pixel(&ff, &out, 1.7, 240, 90).await, green), "hidden after the opacity keyframe");
+    }
+}
+
+#[cfg(test)]
+mod text_state_tests {
+    use super::*;
+
+    async fn pixel(ff: &Ffmpeg, file: &Path, t: f64) -> [u8; 3] {
+        let out = crate::ffmpeg::command(&ff.ffmpeg)
+            .args(["-v", "error", "-ss", &f(t), "-i"])
+            .arg(file)
+            .args(["-frames:v", "1", "-vf", "crop=1:1:80:45,format=rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.stdout.len() >= 3, "no pixel at {t}");
+        [out.stdout[0], out.stdout[1], out.stdout[2]]
+    }
+
+    fn near(p: [u8; 3], want: [u8; 3]) -> bool {
+        p.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 40)
+    }
+
+    /// A text layer whose picture changes twice (as animated words do); skipped without FFmpeg.
+    #[tokio::test]
+    async fn shows_each_text_picture_in_turn() {
+        let Ok(ff) = Ffmpeg::locate().await else { return };
+        let dir = std::env::temp_dir().join("rexcut-test-text-states");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pngs = Vec::new();
+        for color in ["red", "blue", "white"] {
+            let p = dir.join(format!("{color}.png"));
+            let args: Vec<OsString> = ["-f", "lavfi", "-i", &format!("color=c={color}:s=160x90"), "-frames:v", "1"].map(OsString::from).into_iter().chain([p.clone().into()]).collect();
+            ff.run(&args).await.unwrap();
+            pngs.push(base64::engine::general_purpose::STANDARD.encode(std::fs::read(&p).unwrap()));
+        }
+        let states = vec![
+            FrameState { at: 0.0, png: pngs[0].clone() },
+            FrameState { at: 0.7, png: pngs[1].clone() },
+            FrameState { at: 1.4, png: pngs[2].clone() },
+        ];
+        let layer = Layer { kind: LayerKind::Frame, png: Some(pngs[0].clone()), states, start: 0.5, duration: 2.0, speed: 1.0, opacity: 1.0, scale: 1.0, contrast: 1.0, saturation: 1.0, ..Layer::default() };
+        let out = dir.join("states.mp4");
+        let req = ExportRequest {
+            output: out.to_string_lossy().into(), width: 160, height: 90, fps: 30.0, duration: 3.0, background: "#00ff00".into(),
+            codec: Codec::H264, quality: Quality::High, hardware: false, audio_bitrate: 128, layers: vec![layer], audio: vec![],
+        };
+        let enc = pick_encoder(&ff, &req, &HardwareSupport::default()).unwrap();
+        let (args, graph) = build(&req, &ff, &enc, &dir).unwrap();
+        if let Err(e) = run_with_progress(&ff, &args, None, |_, _| {}).await {
+            panic!("text states failed: {e}\n{graph}");
+        }
+        assert!(near(pixel(&ff, &out, 0.2).await, [0, 255, 0]), "nothing before the layer");
+        assert!(near(pixel(&ff, &out, 0.9).await, [255, 0, 0]), "first picture");
+        assert!(near(pixel(&ff, &out, 1.5).await, [0, 0, 255]), "second picture");
+        assert!(near(pixel(&ff, &out, 2.2).await, [255, 255, 255]), "third picture");
+        assert!(near(pixel(&ff, &out, 2.7).await, [0, 255, 0]), "gone after the layer ends");
     }
 }

@@ -8,6 +8,7 @@ import { FONT_LABELS } from "../engine/draw";
 import { activeFilter } from "../lib/filters";
 import { ColorField, Slider, Toggle } from "./Controls";
 import { IconDetach, IconKey, IconRotate } from "./Icons";
+import { TextAnimFields } from "./TextAnimFields";
 
 type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
 
@@ -281,6 +282,10 @@ function TextTab({ clip }: { clip: Clip }) {
         </div>
         <Slider label="Outline width" value={t.stroke} min={0} max={20} step={0.5} unit="px" reset={0} onChange={(v) => setText({ stroke: v })} />
         <Toggle label="Background box" checked={!!t.background} onChange={(v) => setText({ background: v ? "rgba(0,0,0,0.6)" : null })} />
+      </Section>
+      <Section title="Animation">
+        <TextAnimFields value={t.anim} onChange={(anim) => set((c) => void (c.text = { ...c.text!, anim }))} />
+        {t.anim?.words && t.anim.words !== "typewriter" && !(t.words && t.words.length) && <p className="muted small">Words are spread evenly over the clip. Auto captions time them to the speech.</p>}
       </Section>
       <MyStylesSection clip={clip} />
       <LengthSection clip={clip} />

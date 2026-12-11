@@ -1,5 +1,6 @@
 import type { Clip, TextStyle } from "../types";
 import { containSize } from "../lib/timeline";
+import type { TextState } from "../lib/textAnim";
 
 /** Shared by the preview and the exporter so text looks identical in both. */
 export const FONT_STACKS: Record<string, string> = {
@@ -66,7 +67,7 @@ export function clipBox(c: Clip, W: number, H: number, srcW: number, srcH: numbe
   return { cx: W / 2 + c.x * W, cy: H / 2 + c.y * H, w: w * c.scale, h: h * c.scale, rotation: c.rotation };
 }
 
-export function drawText(ctx: CanvasRenderingContext2D, c: Clip, W: number, H: number) {
+export function drawText(ctx: CanvasRenderingContext2D, c: Clip, W: number, H: number, state?: TextState | null) {
   const t = c.text;
   if (!t || !t.content) return;
   const m = textMetrics(t, W, H);
@@ -89,16 +90,46 @@ export function drawText(ctx: CanvasRenderingContext2D, c: Clip, W: number, H: n
   const innerW = m.w - m.pad * 2 - t.stroke * unit(W, H) * 2;
   const ax = t.align === "left" ? -innerW / 2 : t.align === "right" ? innerW / 2 : 0;
   const top = -m.h / 2 + m.pad + m.lineH / 2;
-  m.lines.forEach((line, i) => {
-    const y = top + i * m.lineH;
+  const piece = (text: string, x: number, y: number, color: string) => {
     if (t.stroke > 0) {
       ctx.lineJoin = "round";
       ctx.lineWidth = t.stroke * unit(W, H) * 2;
       ctx.strokeStyle = t.strokeColor;
-      ctx.strokeText(line, ax, y);
+      ctx.strokeText(text, x, y);
     }
-    ctx.fillStyle = t.color;
-    ctx.fillText(line, ax, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  };
+
+  if (!t.anim?.words || !state) {
+    m.lines.forEach((line, i) => piece(line, ax, top + i * m.lineH, t.color));
+    ctx.restore();
+    return;
+  }
+
+  // Animated words: the layout stays that of the whole text, so nothing shifts as words come in.
+  ctx.textAlign = "left";
+  const lit = t.anim.color ?? "#ffd23f";
+  let word = 0;
+  let chars = state.chars ?? Infinity;
+  m.lines.forEach((line, i) => {
+    const y = top + i * m.lineH;
+    const lw = m.widths[i];
+    let x = t.align === "left" ? -innerW / 2 : t.align === "right" ? innerW / 2 - lw : -lw / 2;
+    for (const part of line.split(/(\s+)/)) {
+      if (!part) continue;
+      const space = /^\s+$/.test(part);
+      const width = ctx.measureText(part).width;
+      if (chars <= 0) break;
+      const text = part.length > chars ? part.slice(0, chars) : part;
+      chars -= part.length;
+      if (!space) {
+        const hidden = state.shown !== undefined && word >= state.shown;
+        if (!hidden) piece(text, x, y, state.active === word ? lit : t.color);
+        word++;
+      }
+      x += width;
+    }
   });
   ctx.restore();
 }
@@ -120,7 +151,7 @@ export function drawMedia(ctx: CanvasRenderingContext2D, c: Clip, source: Canvas
 }
 
 /** Renders one text clip to a transparent full-frame PNG for export. Fades are applied by FFmpeg. */
-export async function textToPng(c: Clip, W: number, H: number, pad?: { width: number; height: number; scale: number }): Promise<string> {
+export async function textToPng(c: Clip, W: number, H: number, pad?: { width: number; height: number; scale: number } | null, state?: TextState | null): Promise<string> {
   const canvas = document.createElement("canvas");
   canvas.width = pad?.width ?? W;
   canvas.height = pad?.height ?? H;
@@ -132,6 +163,6 @@ export async function textToPng(c: Clip, W: number, H: number, pad?: { width: nu
     ctx.scale(pad.scale, pad.scale);
     ctx.translate(-W / 2, -H / 2);
   }
-  drawText(ctx, c, W, H);
+  drawText(ctx, c, W, H, state);
   return canvas.toDataURL("image/png");
 }
