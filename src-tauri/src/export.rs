@@ -54,6 +54,96 @@ impl Cut {
     }
 }
 
+/// One keyframe: a value at `t` seconds from the start of the clip, and how it eases to the next one.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Key {
+    pub t: f64,
+    pub v: f64,
+    #[serde(default)]
+    pub ease: Option<String>,
+}
+
+/// Animated clip properties. An empty list means the plain value on the layer is used.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Keyframes {
+    #[serde(default)]
+    pub x: Vec<Key>,
+    #[serde(default)]
+    pub y: Vec<Key>,
+    #[serde(default)]
+    pub scale: Vec<Key>,
+    #[serde(default)]
+    pub rotation: Vec<Key>,
+    #[serde(default)]
+    pub opacity: Vec<Key>,
+}
+
+impl Keyframes {
+    fn moves(&self) -> bool {
+        !(self.x.is_empty() && self.y.is_empty() && self.scale.is_empty() && self.rotation.is_empty())
+    }
+}
+
+fn ease_of(k: &Key) -> &str {
+    k.ease.as_deref().unwrap_or("smooth")
+}
+
+/// Value of keyframes at clip time `t`; the same sum over segments as `valueAt` in the preview.
+pub(crate) fn key_value(keys: &[Key], t: f64) -> f64 {
+    let mut v = keys[0].v;
+    for w in keys.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let span = b.t - a.t;
+        let p = if span <= 1e-9 { if t >= b.t { 1.0 } else { 0.0 } } else { ((t - a.t) / span).clamp(0.0, 1.0) };
+        let k = match ease_of(a) {
+            "hold" => if p >= 1.0 { 1.0 } else { 0.0 },
+            "linear" => p,
+            _ => p * p * (3.0 - 2.0 * p),
+        };
+        v += (b.v - a.v) * k;
+    }
+    v
+}
+
+/// The same value as an FFmpeg expression of `var` (clip time in seconds). Uses register 1.
+fn key_expr(keys: &[Key], var: &str) -> String {
+    let mut e = format!("({}", f(keys[0].v));
+    for w in keys.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let dv = b.v - a.v;
+        if dv.abs() < 1e-12 {
+            continue;
+        }
+        let span = b.t - a.t;
+        let shape = if span <= 1e-9 || ease_of(a) == "hold" {
+            format!("gte({var},{})", f(b.t))
+        } else {
+            let p = format!("clip(({var}-({}))/{},0,1)", f(a.t), f(span));
+            if ease_of(a) == "linear" { p } else { format!("(st(1,{p});ld(1)*ld(1)*(3-2*ld(1)))") }
+        };
+        e.push_str(&format!("+({})*{shape}", f(dv)));
+    }
+    e.push(')');
+    e
+}
+
+/// Expression for a property: its keyframes when it has any, otherwise its plain value.
+fn prop_expr(keys: &[Key], plain: f64, var: &str) -> String {
+    if keys.is_empty() { format!("({})", f(plain)) } else { key_expr(keys, var) }
+}
+
+/// Size of the padded working frame for a moving layer: the canvas grown by `s` and kept centred
+/// on whole pixels.
+fn padded(w: u32, h: u32, s: f64) -> (u32, u32) {
+    let grow = |v: u32| v + 2 * ((v as f64 * (s - 1.0)) / 2.0).ceil().max(0.0) as u32;
+    (grow(w), grow(h))
+}
+
+/// How much bigger than the canvas a moving layer is rendered so it stays sharp when it grows.
+pub(crate) fn oversample(max_scale: f64) -> f64 {
+    max_scale.clamp(1.0, 2.0)
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
@@ -118,6 +208,12 @@ pub struct Layer {
     /// A `Color` layer that fades up to full strength at its middle and back down (fade to black/white).
     #[serde(default)]
     pub dip: bool,
+    #[serde(default)]
+    pub keyframes: Option<Keyframes>,
+    /// For a moving `Frame` layer: the PNG is drawn untransformed at this scale on a padded canvas
+    /// (see `padded`), and the exporter moves it like any other layer.
+    #[serde(default)]
+    pub frame_scale: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -507,9 +603,24 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
             }
             _ => chain.push_str("setpts=PTS-STARTPTS,"),
         }
-        if l.kind != LayerKind::Frame && l.kind != LayerKind::Color {
+        // Keyframed position, size or angle: the layer is drawn on a padded canvas-shaped frame
+        // and placed by one `perspective` per frame, which follows the same curves as the preview.
+        let no_keys = Keyframes::default();
+        let kf = l.keyframes.as_ref().unwrap_or(&no_keys);
+        let moves = kf.moves() && l.kind != LayerKind::Color;
+        let media = !matches!(l.kind, LayerKind::Frame | LayerKind::Color);
+        let over = if moves {
+            if media {
+                oversample(kf.scale.iter().map(|k| k.v).fold(if kf.scale.is_empty() { l.scale } else { 0.0 }, f64::max))
+            } else {
+                oversample(if l.frame_scale > 0.0 { l.frame_scale } else { 1.0 })
+            }
+        } else {
+            1.0
+        };
+        if media {
             let (cw, ch) = contain(l.src_width, l.src_height, w, h);
-            let sc = l.scale.clamp(0.01, 20.0);
+            let sc = if moves { over } else { l.scale.clamp(0.01, 20.0) };
             write!(chain, "scale={}:{}:flags=bicubic,", even(cw * sc), even(ch * sc))?;
             if l.brightness.abs() > 1e-3 || (l.contrast - 1.0).abs() > 1e-3 || (l.saturation - 1.0).abs() > 1e-3 {
                 write!(chain, "eq=brightness={}:contrast={}:saturation={},", f(l.brightness.clamp(-1.0, 1.0)), f(l.contrast.clamp(0.0, 3.0)), f(l.saturation.clamp(0.0, 3.0)))?;
@@ -519,16 +630,59 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
         if l.flip_h {
             chain.push_str("hflip,");
         }
-        if l.kind != LayerKind::Frame && l.kind != LayerKind::Color && l.rotation.rem_euclid(360.0).abs() > 1e-3 {
-            let rad = l.rotation.to_radians();
-            write!(chain, "rotate=a={}:ow=rotw({}):oh=roth({}):c=none,", f(rad), f(rad), f(rad))?;
-        }
-        if l.opacity < 0.999 {
-            write!(chain, "colorchannelmixer=aa={},", f(l.opacity.clamp(0.0, 1.0)))?;
-        }
         // The clip's own fades sit inside any transition handles, as in the preview.
         let (lead, tail) = (l.lead.clamp(0.0, dur), l.tail.clamp(0.0, dur));
         let own = (dur - lead - tail).max(0.0);
+        if moves {
+            // A clear 2 px border all round: `perspective` repeats the edge pixels outside the frame.
+            let (pw, ph) = padded(w, h, over);
+            let (pw, ph) = (pw + 4, ph + 4);
+            if media {
+                write!(chain, "pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:color=black@0,")?;
+            } else {
+                write!(chain, "scale={}:{},pad={pw}:{ph}:2:2:color=black@0,", pw - 4, ph - 4)?;
+            }
+            // Clip time of this frame: frames arrive at a steady rate and `in` counts from 1. Over
+            // transition handles the values hold, as in the preview.
+            let t = format!("clip((in-1)/{}-{},0,{})", f(fps), f(lead), f(own));
+            let x = prop_expr(&kf.x, l.x, &t);
+            let y = prop_expr(&kf.y, l.y, &t);
+            let k = format!("{}/{}", prop_expr(&kf.scale, l.scale, &t), f(over));
+            let a = format!("{}*PI/180", prop_expr(&kf.rotation, l.rotation, &t));
+            let (hw, hh) = (pw as f64 / 2.0, ph as f64 / 2.0);
+            let corner = |ux: f64, uy: f64| {
+                (
+                    format!("{}+{x}*{w}+{k}*({}*cos({a})-({})*sin({a}))", f(hw), f(ux), f(uy)),
+                    format!("{}+{y}*{h}+{k}*({}*sin({a})+({})*cos({a}))", f(hh), f(ux), f(uy)),
+                )
+            };
+            let c = [corner(-hw, -hh), corner(hw, -hh), corner(-hw, hh), corner(hw, hh)];
+            write!(
+                chain,
+                "perspective=x0='{}':y0='{}':x1='{}':y1='{}':x2='{}':y2='{}':x3='{}':y3='{}':sense=destination:eval=frame:interpolation=cubic,format=rgba,crop={w}:{h}:{}:{},",
+                c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1, (pw - w) / 2, (ph - h) / 2
+            )?;
+        } else if media && l.rotation.rem_euclid(360.0).abs() > 1e-3 {
+            let rad = l.rotation.to_radians();
+            write!(chain, "rotate=a={}:ow=rotw({}):oh=roth({}):c=none,", f(rad), f(rad), f(rad))?;
+        }
+        if !kf.opacity.is_empty() {
+            // Opacity changes frame by frame through commands; only changes are sent.
+            let frames = (dur * fps).ceil() as usize;
+            let mut cmds = String::new();
+            let mut last_v = f64::NAN;
+            for i in 0..=frames {
+                let lt = i as f64 / fps;
+                let v = key_value(&kf.opacity, (lt - lead).clamp(0.0, own)).clamp(0.0, 1.0);
+                if (v - last_v).abs() > 1.0 / 512.0 || i == 0 {
+                    write!(cmds, "{} colorchannelmixer@op{n} aa {};", f(lt), f(v))?;
+                    last_v = v;
+                }
+            }
+            write!(chain, "sendcmd=c='{cmds}',colorchannelmixer@op{n}=aa={},", f(key_value(&kf.opacity, 0.0).clamp(0.0, 1.0)))?;
+        } else if l.opacity < 0.999 {
+            write!(chain, "colorchannelmixer=aa={},", f(l.opacity.clamp(0.0, 1.0)))?;
+        }
         if l.fade_in > 0.0 {
             write!(chain, "fade=t=in:st={}:d={}:alpha=1,", f(lead), f(l.fade_in.min(own.max(1e-3))))?;
         }
@@ -541,8 +695,9 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
             write!(chain, "fade=t=in:st=0:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1,", f(half), f(half), f(half))?;
         }
         // The canvas-space left edge of this layer, used by wipes (the layer is centred, then offset).
-        let left = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) { "0".to_string() } else { format!("({w}-W)/2+{}", f(l.x * w as f64)) };
-        let top = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) { "0".to_string() } else { format!("({h}-H)/2+{}", f(l.y * h as f64)) };
+        let full = !media || moves;
+        let left = if full { "0".to_string() } else { format!("({w}-W)/2+{}", f(l.x * w as f64)) };
+        let top = if full { "0".to_string() } else { format!("({h}-H)/2+{}", f(l.y * h as f64)) };
         if let Some(c) = &l.transition_in {
             let local = c.at - c.duration / 2.0 - l.start;
             let end = f(local + c.duration);
@@ -564,7 +719,7 @@ fn build(req: &ExportRequest, ff: &Ffmpeg, enc: &Encoder, work: &Path) -> Result
         write!(chain, "trim=duration={},setpts=PTS+{}/TB[v{n}];", f(dur), f(l.start))?;
         graph.push_str(&chain);
 
-        let (mut x, y) = if matches!(l.kind, LayerKind::Frame | LayerKind::Color) {
+        let (mut x, y) = if full {
             ("0".to_string(), "0".to_string())
         } else {
             (format!("(W-w)/2+{}", f(l.x * w as f64)), format!("(H-h)/2+{}", f(l.y * h as f64)))
@@ -819,5 +974,94 @@ mod transition_tests {
                 _ => assert!(near(l, [0, 0, 0]), "{kind}: {l:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod keyframe_tests {
+    use super::*;
+
+    fn key(t: f64, v: f64, ease: &str) -> Key {
+        Key { t, v, ease: Some(ease.into()) }
+    }
+
+    #[test]
+    fn values_follow_each_ease() {
+        let k = [key(1.0, 0.0, "linear"), key(3.0, 10.0, "smooth"), key(5.0, 0.0, "hold"), key(6.0, 4.0, "linear")];
+        assert_eq!(key_value(&k, 0.0), 0.0, "held before the first keyframe");
+        assert!((key_value(&k, 2.0) - 5.0).abs() < 1e-9, "linear halfway");
+        assert!((key_value(&k, 3.5) - (10.0 - 10.0 * 0.15625)).abs() < 1e-9, "smooth a quarter of the way");
+        assert_eq!(key_value(&k, 5.9), 0.0, "hold keeps the value");
+        assert_eq!(key_value(&k, 6.0), 4.0, "hold jumps at the next keyframe");
+        assert_eq!(key_value(&k, 9.0), 4.0, "held after the last keyframe");
+    }
+
+    #[test]
+    fn expressions_name_every_segment() {
+        let k = [key(0.0, 1.0, "linear"), key(1.0, 3.0, "smooth"), key(2.0, 3.0, "linear"), key(3.0, 0.0, "hold")];
+        let e = key_expr(&k, "T");
+        assert!(e.starts_with("(1+(2)*clip((T-(0))/1,0,1)"), "{e}");
+        assert!(!e.contains("st(1,"), "a flat segment adds nothing: {e}");
+        assert!(e.ends_with("+(-3)*clip((T-(2))/1,0,1))"), "{e}");
+        let h = key_expr(&[key(0.0, 0.0, "hold"), key(1.0, 1.0, "linear")], "T");
+        assert_eq!(h, "(0+(1)*gte(T,1))");
+        assert_eq!(padded(1920, 1080, 1.5), (1920 + 960, 1080 + 540));
+        assert_eq!(padded(1920, 1080, 1.0), (1920, 1080));
+    }
+
+    async fn pixel(ff: &Ffmpeg, file: &Path, t: f64, x: u32, y: u32) -> [u8; 3] {
+        let out = crate::ffmpeg::command(&ff.ffmpeg)
+            .args(["-v", "error", "-ss", &f(t), "-i"])
+            .arg(file)
+            .args(["-frames:v", "1", "-vf", &format!("crop=1:1:{x}:{y},format=rgb24"), "-f", "rawvideo", "-"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.stdout.len() >= 3, "no pixel at {t}");
+        [out.stdout[0], out.stdout[1], out.stdout[2]]
+    }
+
+    fn near(p: [u8; 3], want: [u8; 3]) -> bool {
+        p.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 40)
+    }
+
+    /// A small red clip slides left to right and then disappears; skipped without FFmpeg.
+    #[tokio::test]
+    async fn renders_keyframes_like_the_preview() {
+        let Ok(ff) = Ffmpeg::locate().await else { return };
+        let dir = std::env::temp_dir().join("rexcut-test-keyframes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = dir.join("red.mp4");
+        let args: Vec<OsString> = ["-f", "lavfi", "-i", "color=c=red:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p"].map(OsString::from).into_iter().chain([red.clone().into()]).collect();
+        ff.run(&args).await.unwrap();
+
+        let layer = Layer {
+            kind: LayerKind::Video, path: Some(red.to_string_lossy().into()), start: 0.0, duration: 2.0, speed: 1.0, src_width: 320, src_height: 180,
+            opacity: 1.0, scale: 0.25, contrast: 1.0, saturation: 1.0,
+            keyframes: Some(Keyframes {
+                x: vec![key(0.0, -0.25, "linear"), key(1.0, 0.25, "linear")],
+                opacity: vec![key(0.0, 1.0, "hold"), key(1.5, 0.0, "linear")],
+                ..Keyframes::default()
+            }),
+            ..Layer::default()
+        };
+        let out = dir.join("moving.mp4");
+        let req = ExportRequest {
+            output: out.to_string_lossy().into(), width: 320, height: 180, fps: 30.0, duration: 2.0, background: "#00ff00".into(),
+            codec: Codec::H264, quality: Quality::High, hardware: false, audio_bitrate: 128, layers: vec![layer], audio: vec![],
+        };
+        let enc = pick_encoder(&ff, &req, &HardwareSupport::default()).unwrap();
+        let (args, graph) = build(&req, &ff, &enc, &dir).unwrap();
+        if let Err(e) = run_with_progress(&ff, &args, None, |_, _| {}).await {
+            panic!("keyframes failed: {e}\n{graph}");
+        }
+        let (red_px, green) = ([255, 0, 0], [0, 255, 0]);
+        // An 80 x 45 box whose centre moves from x = 80 to x = 240 over the first second.
+        assert!(near(pixel(&ff, &out, 0.0, 82, 90).await, red_px), "starts on the left");
+        assert!(near(pixel(&ff, &out, 0.5, 160, 90).await, red_px), "centre at 0.5 s");
+        assert!(near(pixel(&ff, &out, 0.5, 210, 90).await, green), "box is a quarter of the frame wide");
+        assert!(near(pixel(&ff, &out, 1.2, 240, 90).await, red_px), "ends on the right");
+        assert!(near(pixel(&ff, &out, 1.2, 80, 90).await, green), "left side is empty again");
+        assert!(near(pixel(&ff, &out, 1.7, 240, 90).await, green), "hidden after the opacity keyframe");
     }
 }

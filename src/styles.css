@@ -2923,3 +2923,65 @@ kbd {
 .cut-transition:focus-visible {
   background: var(--accent);
 }
+
+/* ---------- Keyframes ---------- */
+.key-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.key-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.key-btn.animated {
+  color: var(--muted);
+}
+.key-btn[aria-pressed="true"] {
+  color: var(--accent);
+}
+.key-btn:hover:not(:disabled) {
+  background: var(--panel-3);
+  color: var(--text);
+}
+.key-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.key-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.key-hint {
+  margin: 4px 2px 12px;
+}
+/* Keyframe marks on a selected clip in the timeline. */
+.clip-keys {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  height: 9px;
+  pointer-events: none;
+}
+.clip-key {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  transform: rotate(45deg) scale(0.75);
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}

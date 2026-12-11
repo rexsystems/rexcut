@@ -17,6 +17,7 @@ RexCut is built with Rust ([Tauri 2](https://tauri.app)) and drives [FFmpeg](htt
 - **Text**: presets, six font families, size, color, outline, background box, alignment. **Save your own styles** (font, size, colors, outline, box) from the Text tab and reuse them in any project: add them from the library or apply them to an existing text without touching its words. The exporter uses the same drawing code as the preview, so text comes out exactly as you see it.
 - **Auto captions**: the Captions tab listens to your timeline and writes timed captions in about 100 languages (or translates them into English), as editable text clips on their own track. Pick the line length (one word at a time, short lines or sentences), a look and a place, then restyle or move all of them at once. Speech recognition runs on your computer with [whisper.cpp](https://github.com/ggml-org/whisper.cpp); the speech model (75 to 466 MB, your choice of speed or accuracy) is downloaded once from Hugging Face after you agree, and checked against its published checksum.
 - **Transitions**: cross-dissolve, dip to black, dip to white, four wipes and two pushes between clips on the main track. Pick one from the library (it lands on the selected cut, or the one nearest the playhead), set its length up to 3 seconds in the Transition tab, or use it on every cut at once. A transition plays across the cut, half before and half after, and holds the first or last frame when a clip has no extra footage. Preview and export use the same timing and easing.
+- **Keyframes**: animate position, scale, angle and opacity. Press the diamond next to a value to set a keyframe at the playhead; once a value has keyframes, changing it anywhere in the clip (with the sliders or by dragging in the picture) adds or updates one there. Pick Smooth, Linear or Hold for the motion out of each keyframe, step between keyframes, and see them as marks on the selected clip. Splitting or trimming a clip keeps the motion on the same footage. Export draws every frame from the same curves as the preview.
 - **Export**: H.264, H.265, AV1, VP9 or ProRes 422, from 480p to 4K, 24 to 60 fps. GPU encoding through NVENC, Quick Sync, AMF, VideoToolbox or VA-API when your machine supports it (each encoder is test-run before it is offered).
 - **Undo / redo** for every edit, including whole drags.
 - **Missing files**: if a file was moved, its card in the library offers **Find file…** to point the project at its new place.
@@ -103,7 +104,6 @@ src-tauri/src/
 
 ## Roadmap
 
-- Keyframe animation for position, scale and opacity
 - Translations
 
 ## License

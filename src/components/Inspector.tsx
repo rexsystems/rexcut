@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "../store";
-import type { Clip, Media, Project, TextStyle, TransitionKind } from "../types";
-import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, findClip, maxDuration } from "../lib/timeline";
+import type { Clip, KeyProp, Media, Project, TextStyle, TransitionKind } from "../types";
+import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip, maxDuration } from "../lib/timeline";
+import { EASES, KEY_PROPS, KEY_SNAP, animated, clearKeys, keyIndex, keyTimes, keysOf, setPropAt, toggleKey } from "../lib/keyframes";
 import { formatTime } from "../lib/time";
 import { FONT_LABELS } from "../engine/draw";
 import { activeFilter } from "../lib/filters";
 import { ColorField, Slider, Toggle } from "./Controls";
-import { IconDetach, IconRotate } from "./Icons";
+import { IconDetach, IconKey, IconRotate } from "./Icons";
 
 type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
 
@@ -291,43 +292,132 @@ function BasicTab({ clip, media }: { clip: Clip; media?: Media }) {
   const set = useClipUpdate(clip.id);
   const pw = useStore((s) => s.project.width);
   const ph = useStore((s) => s.project.height);
+  const time = useStore((s) => s.time);
   // Scale at which the source covers the whole canvas instead of fitting inside it.
   const fill = media && media.width && media.height ? Math.max(pw / media.width, ph / media.height) / Math.min(pw / media.width, ph / media.height) : 1;
   const isMedia = clip.kind === "video" || clip.kind === "image";
+  // Values as they are at the playhead; edits on an animated property land on a keyframe there.
+  const now = Math.min(Math.max(time, clip.start), clipEnd(clip));
+  const shown = animated(clip, now);
+  const put = (prop: KeyProp, v: number) => set((c) => setPropAt(c, prop, now, v));
+  const key = (prop: KeyProp) => <KeyButton clip={clip} prop={prop} />;
 
   return (
     <>
       <Section title="Position and size">
         {isMedia && (
           <div className="seg" role="group" aria-label="Frame fit">
-            <button className="seg-btn" aria-pressed={Math.abs(clip.scale - 1) < 1e-3 && clip.x === 0 && clip.y === 0} onClick={() => set((c) => Object.assign(c, { scale: 1, x: 0, y: 0 }))} title="Show the whole picture, with bars if the shapes differ">
+            <button className="seg-btn" aria-pressed={Math.abs(shown.scale - 1) < 1e-3 && shown.x === 0 && shown.y === 0} onClick={() => set((c) => (setPropAt(c, "scale", now, 1), setPropAt(c, "x", now, 0), setPropAt(c, "y", now, 0)))} title="Show the whole picture, with bars if the shapes differ">
               Fit
             </button>
-            <button className="seg-btn" aria-pressed={Math.abs(clip.scale - fill) < 1e-3 && fill !== 1} disabled={fill === 1} onClick={() => set((c) => Object.assign(c, { scale: fill, x: 0, y: 0 }))} title="Cover the whole frame, cropping the edges">
+            <button className="seg-btn" aria-pressed={Math.abs(shown.scale - fill) < 1e-3 && fill !== 1} disabled={fill === 1} onClick={() => set((c) => (setPropAt(c, "scale", now, fill), setPropAt(c, "x", now, 0), setPropAt(c, "y", now, 0)))} title="Cover the whole frame, cropping the edges">
               Fill
             </button>
           </div>
         )}
-        <Slider label="Scale" value={clip.scale} min={0.05} max={5} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.scale = v))} />
-        <Slider label="Position X" value={clip.x} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.x = v))} />
-        <Slider label="Position Y" value={clip.y} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => set((c) => void (c.y = v))} />
+        <Slider label="Scale" value={shown.scale} min={0.05} max={5} step={0.01} display={100} unit="%" reset={1} onChange={(v) => put("scale", v)} extra={key("scale")} />
+        <Slider label="Position X" value={shown.x} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => put("x", v)} extra={key("x")} />
+        <Slider label="Position Y" value={shown.y} min={-1} max={1} step={0.001} display={100} unit="%" reset={0} onChange={(v) => put("y", v)} extra={key("y")} />
       </Section>
       <Section
         title="Rotation"
         action={
-          <button className="btn small" onClick={() => set((c) => void (c.rotation = ((((c.rotation + 90 + 180) % 360) + 360) % 360) - 180))} title="Rotate 90° clockwise">
+          <button className="btn small" onClick={() => put("rotation", ((((shown.rotation + 90 + 180) % 360) + 360) % 360) - 180)} title="Rotate 90° clockwise">
             <IconRotate /> 90°
           </button>
         }
       >
-        <Slider label="Angle" value={clip.rotation} min={-180} max={180} step={1} unit="°" reset={0} onChange={(v) => set((c) => void (c.rotation = v))} />
+        <Slider label="Angle" value={shown.rotation} min={-180} max={180} step={1} unit="°" reset={0} onChange={(v) => put("rotation", v)} extra={key("rotation")} />
         <Toggle label="Mirror" checked={clip.flipH} onChange={(v) => set((c) => void (c.flipH = v))} />
       </Section>
       <Section title="Blend">
-        <Slider label="Opacity" value={clip.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.opacity = v))} />
+        <Slider label="Opacity" value={shown.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => put("opacity", v)} extra={key("opacity")} />
       </Section>
+      <AnimationSection clip={clip} />
       {clip.kind === "image" && <LengthSection clip={clip} />}
     </>
+  );
+}
+
+const PROP_LABEL: Record<KeyProp, string> = { x: "Position X", y: "Position Y", scale: "Scale", rotation: "Angle", opacity: "Opacity" };
+
+/** Diamond next to a property: adds a keyframe at the playhead, or removes the one there. */
+function KeyButton({ clip, prop }: { clip: Clip; prop: KeyProp }) {
+  const set = useClipUpdate(clip.id);
+  const time = useStore((s) => s.time);
+  const inside = time >= clip.start - 1e-6 && time <= clipEnd(clip) + 1e-6;
+  const keys = keysOf(clip, prop);
+  const here = keyIndex(keys, time - clip.start) >= 0;
+  const label = !inside ? `Move the playhead over the clip to animate ${PROP_LABEL[prop]}` : here ? `Remove the ${PROP_LABEL[prop]} keyframe here` : `Add a ${PROP_LABEL[prop]} keyframe here`;
+  return (
+    <button className={`key-btn${keys ? " animated" : ""}`} aria-pressed={here} disabled={!inside} title={label} aria-label={label} onClick={() => set((c) => toggleKey(c, prop, Math.min(Math.max(time, c.start), clipEnd(c))))}>
+      <IconKey filled={here} />
+    </button>
+  );
+}
+
+/** Jump between keyframes, pick how motion eases out of the keyframe at the playhead, or stop animating. */
+function AnimationSection({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const time = useStore((s) => s.time);
+  const seek = useStore((s) => s.setTime);
+  const times = keyTimes(clip);
+  if (!times.length) {
+    return (
+      <p className="muted small key-hint">
+        To animate, move the playhead, press the diamond next to a value, then change the value somewhere else in the clip.
+      </p>
+    );
+  }
+  const local = time - clip.start;
+  const prev = [...times].reverse().find((t) => t < local - KEY_SNAP);
+  const next = times.find((t) => t > local + KEY_SNAP);
+  const animatedProps = KEY_PROPS.filter((p) => keysOf(clip, p));
+  const atKeys = animatedProps.map((p) => keysOf(clip, p)![keyIndex(keysOf(clip, p), local)]).filter(Boolean);
+  const ease = atKeys.length ? (atKeys[0].ease ?? "smooth") : null;
+  return (
+    <Section title="Animation">
+      <div className="key-nav">
+        <button className="btn small" disabled={prev === undefined} onClick={() => seek(clip.start + prev!)} title="Previous keyframe">
+          ◀ Previous
+        </button>
+        <span className="muted small">
+          {times.length} keyframe{times.length === 1 ? "" : "s"}
+        </span>
+        <button className="btn small" disabled={next === undefined} onClick={() => seek(clip.start + next!)} title="Next keyframe">
+          Next ▶
+        </button>
+      </div>
+      {ease && (
+        <div className="field">
+          <span className="muted small">From this keyframe to the next</span>
+          <div className="chips" role="group" aria-label="Motion from this keyframe">
+            {EASES.map((e) => (
+              <button
+                key={e.id}
+                className="chip"
+                aria-pressed={ease === e.id}
+                onClick={() =>
+                  set((c) => {
+                    for (const p of KEY_PROPS) {
+                      const k = keysOf(c, p);
+                      const i = keyIndex(k, local);
+                      if (k && i >= 0) k[i].ease = e.id;
+                    }
+                  })
+                }
+              >
+                {e.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <p className="muted small">Animated: {animatedProps.map((p) => PROP_LABEL[p]).join(", ")}.</p>
+      <button className="btn small" onClick={() => set((c) => KEY_PROPS.forEach((p) => clearKeys(c, p, Math.min(Math.max(time, c.start), clipEnd(c)))))}>
+        Stop animating
+      </button>
+    </Section>
   );
 }
 

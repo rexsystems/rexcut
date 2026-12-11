@@ -1,3 +1,4 @@
+import { splitKeys } from "./keyframes";
 import type { Clip, ClipKind, Media, Project, TextStyle, Track, TrackKind, TransitionKind } from "../types";
 import { uid } from "./time";
 
@@ -136,7 +137,11 @@ export function splitClip(c: Clip, at: number): [Clip, Clip] | null {
     inPoint: c.inPoint + offset * c.speed,
     fadeIn: 0,
     text: c.text ? { ...c.text } : undefined,
+    // The new cut between the halves starts plain.
+    transition: undefined,
   };
+  // Movement carries on across the cut.
+  if (c.keyframes) [left.keyframes, right.keyframes] = splitKeys(c, offset);
   // Caption words follow the cut: each half keeps the words spoken during it, and the words change to match.
   if (c.text && wordsMatch(c.text)) {
     const before = c.text.words.filter((w) => (w.start + w.end) / 2 < offset);

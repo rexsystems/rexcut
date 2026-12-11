@@ -2,6 +2,7 @@ import { useStore } from "../store";
 import type { Clip, Media, Project, Track } from "../types";
 import { clipEnd, clipHandles, cutBefore, cutProgress, fadeAt, projectDuration, type Cut } from "../lib/timeline";
 import { drawMedia, drawText } from "./draw";
+import { animated } from "../lib/keyframes";
 
 /** Re-seek a playing element only when it drifts further than this from the timeline clock. */
 const DRIFT = 0.18;
@@ -258,14 +259,15 @@ export class PreviewEngine {
         if (t < clip.start - lead || t >= clipEnd(clip) + tail) return;
         const into = cutBefore(track, i);
         const out = cutBefore(track, i + 1);
-        let shown = clip;
-        let alpha = clip.opacity * fadeAt(clip, Math.max(clip.start, Math.min(t, clipEnd(clip) - 1e-6)));
+        // Keyframed properties at this moment (held at their first and last values over transition handles).
+        let shown = animated(clip, Math.max(clip.start, Math.min(t, clipEnd(clip))));
+        let alpha = shown.opacity * fadeAt(clip, Math.max(clip.start, Math.min(t, clipEnd(clip) - 1e-6)));
         let clipRect: [number, number, number, number] | null = null;
         if (into) {
           const k = cutProgress(into, t);
           if (into.kind === "dissolve") alpha *= k;
-          else if (into.kind === "pushLeft") shown = { ...clip, x: clip.x + (1 - k) };
-          else if (into.kind === "pushRight") shown = { ...clip, x: clip.x - (1 - k) };
+          else if (into.kind === "pushLeft") shown = { ...shown, x: shown.x + (1 - k) };
+          else if (into.kind === "pushRight") shown = { ...shown, x: shown.x - (1 - k) };
           else if (into.kind === "wipeLeft") clipRect = [W * (1 - k), 0, W * k, H];
           else if (into.kind === "wipeRight") clipRect = [0, 0, W * k, H];
           else if (into.kind === "wipeUp") clipRect = [0, H * (1 - k), W, H * k];

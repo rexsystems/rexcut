@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useStore } from "../store";
 
 interface SliderProps {
@@ -12,10 +12,12 @@ interface SliderProps {
   unit?: string;
   reset?: number;
   onChange: (v: number) => void;
+  /** Extra control at the end of the label row, such as a keyframe button. */
+  extra?: ReactNode;
 }
 
 /** Range slider plus a numeric field. A full drag counts as one undo step. */
-export function Slider({ label, value, min, max, step, display = 1, unit = "", reset, onChange }: SliderProps) {
+export function Slider({ label, value, min, max, step, display = 1, unit = "", reset, onChange, extra }: SliderProps) {
   const id = useId();
   const { begin, end } = useStore.getState();
   const shown = +(value * display).toFixed(step * display < 1 ? 2 : 0);
@@ -51,6 +53,7 @@ export function Slider({ label, value, min, max, step, display = 1, unit = "", r
               Reset
             </button>
           )}
+          {extra}
         </span>
       </div>
       <input

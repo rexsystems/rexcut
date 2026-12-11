@@ -120,12 +120,18 @@ export function drawMedia(ctx: CanvasRenderingContext2D, c: Clip, source: Canvas
 }
 
 /** Renders one text clip to a transparent full-frame PNG for export. Fades are applied by FFmpeg. */
-export async function textToPng(c: Clip, W: number, H: number): Promise<string> {
+export async function textToPng(c: Clip, W: number, H: number, pad?: { width: number; height: number; scale: number }): Promise<string> {
   const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = pad?.width ?? W;
+  canvas.height = pad?.height ?? H;
   const ctx = canvas.getContext("2d")!;
   ctx.globalAlpha = c.opacity;
+  // For moving text: a bigger canvas, drawn larger around its centre, so FFmpeg can grow it without blur.
+  if (pad) {
+    ctx.translate(pad.width / 2, pad.height / 2);
+    ctx.scale(pad.scale, pad.scale);
+    ctx.translate(-W / 2, -H / 2);
+  }
   drawText(ctx, c, W, H);
   return canvas.toDataURL("image/png");
 }

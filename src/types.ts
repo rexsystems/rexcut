@@ -72,6 +72,19 @@ export interface Transition {
   duration: number;
 }
 
+/** Properties that can change over the length of a clip. */
+export type KeyProp = "x" | "y" | "scale" | "rotation" | "opacity";
+
+/** How a value travels from this keyframe to the next one. */
+export type KeyEase = "linear" | "smooth" | "hold";
+
+export interface Keyframe {
+  /** Seconds from the start of the clip. */
+  t: number;
+  v: number;
+  ease?: KeyEase;
+}
+
 export interface Clip {
   id: string;
   kind: ClipKind;
@@ -99,6 +112,8 @@ export interface Clip {
   text?: TextStyle;
   /** Main track only: how this clip comes in from the previous one. */
   transition?: Transition;
+  /** Animated properties. A property with keyframes ignores its plain value above. */
+  keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
 }
 
 export interface Track {

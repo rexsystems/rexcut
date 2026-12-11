@@ -212,6 +212,11 @@ export const IconTransition = () => (
     <path d="M6.4 8h3.2M8.6 6.8 9.8 8l-1.2 1.2" />
   </Svg>
 );
+export const IconKey = ({ filled }: { filled?: boolean }) => (
+  <Svg>
+    <path d="M8 2.6 13.4 8 8 13.4 2.6 8Z" fill={filled ? "currentColor" : "none"} />
+  </Svg>
+);
 export const IconFilter = () => (
   <Svg>
     <circle cx="6" cy="6.2" r="3.6" />

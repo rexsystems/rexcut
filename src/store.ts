@@ -19,6 +19,7 @@ import {
   trackKindFor,
 } from "./lib/timeline";
 import { clamp, uid } from "./lib/time";
+import { shiftKeys } from "./lib/keyframes";
 
 export interface ClipboardItem {
   clip: Clip;
@@ -426,6 +427,7 @@ export const useStore = create<Store>((set, get) => ({
           c.duration -= offset;
           c.inPoint += offset * c.speed;
           c.fadeIn = Math.min(c.fadeIn, c.duration);
+          shiftKeys(c, -offset);
         }
       }
     });

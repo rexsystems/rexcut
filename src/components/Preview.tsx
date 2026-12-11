@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { selectedClip, useStore } from "../store";
 import { PreviewEngine } from "../engine/preview";
 import { clipBox } from "../engine/draw";
+import { animated, setPropAt } from "../lib/keyframes";
 import { ASPECT_PRESETS, clipEnd, isVisual, projectDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { IconFrameBack, IconFrameForward, IconFullscreen, IconPause, IconPlay } from "./Icons";
@@ -80,7 +81,7 @@ function hitTest(x: number, y: number, w: number, h: number): string | null {
   for (const track of s.project.tracks) {
     if (track.kind === "audio" || track.hidden) continue;
     for (let i = track.clips.length - 1; i >= 0; i--) {
-      const c = track.clips[i];
+      const c = animated(track.clips[i], t);
       if (t < c.start || t >= clipEnd(c) || !isVisual(c) || c.opacity <= 0.02) continue;
       const m = c.mediaId ? s.media[c.mediaId] : undefined;
       if (c.kind !== "text" && !m) continue;
@@ -99,8 +100,11 @@ function hitTest(x: number, y: number, w: number, h: number): string | null {
 /** Move, scale or rotate a clip with the pointer. One whole gesture is one undo step. */
 function transform(mode: DragMode, clipId: string, e: React.PointerEvent, frame: Element, w: number, h: number, setGuides: (g: Guides) => void) {
   const s = useStore.getState();
-  const f = s.project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
-  if (!f) return;
+  const found = s.project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+  if (!found) return;
+  // An animated clip is moved at the playhead: the change lands on a keyframe there.
+  const now = s.time;
+  const f = animated(found, now);
   const m = f.mediaId ? s.media[f.mediaId] : undefined;
   const box = clipBox(f, w, h, m?.width ?? 0, m?.height ?? 0);
   const rect = frame.getBoundingClientRect();
@@ -130,19 +134,19 @@ function transform(mode: DragMode, clipId: string, e: React.PointerEvent, frame:
             // Snap to the canvas centre lines unless Alt is held.
             if (!ev.altKey && Math.abs(nx) * w < 6) (nx = 0), (g.v = true);
             if (!ev.altKey && Math.abs(ny) * h < 6) (ny = 0), (g.h = true);
-            c.x = nx;
-            c.y = ny;
+            setPropAt(c, "x", now, nx);
+            setPropAt(c, "y", now, ny);
           } else if (mode === "scale") {
             const dist = Math.hypot(ev.clientX - cx, ev.clientY - cy);
-            c.scale = Math.max(0.05, Math.min(10, (start.scale * dist) / startDist));
+            setPropAt(c, "scale", now, Math.max(0.05, Math.min(10, (start.scale * dist) / startDist)));
           } else {
             let a = start.rotation + ((Math.atan2(ev.clientY - cy, ev.clientX - cx) - startAngle) * 180) / Math.PI;
             a = ((((a + 180) % 360) + 360) % 360) - 180;
             // Hold Shift for free rotation; otherwise stick to right angles when close.
             const right = Math.round(a / 90) * 90;
             if (!ev.shiftKey && Math.abs(a - right) < 4) a = right === 180 ? -180 : right;
-            c.rotation = Math.round(a * 10) / 10;
-            g.angle = c.rotation;
+            setPropAt(c, "rotation", now, Math.round(a * 10) / 10);
+            g.angle = Math.round(a * 10) / 10;
           }
         }
     });
@@ -191,7 +195,7 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
   };
 
   const showBox = clip && isVisual(clip) && !hidden && w >= 2 && time >= clip.start && time < clipEnd(clip);
-  const box = showBox ? clipBox(clip, w, h, media?.width ?? 0, media?.height ?? 0) : null;
+  const box = showBox ? clipBox(animated(clip, time), w, h, media?.width ?? 0, media?.height ?? 0) : null;
   const knob = box ? (box.cy - box.h / 2 > 34 ? "top" : box.cy + box.h / 2 < h - 34 ? "bottom" : "inside") : "top";
 
   const drag = (mode: DragMode) => (e: React.PointerEvent) => {

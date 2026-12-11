@@ -3,6 +3,7 @@ import { useStore } from "../store";
 import type { Clip, Media, Project, Track } from "../types";
 import { MIN_CLIP, TRANSITIONS, clipEnd, collides, cutBefore, findClip, maxDuration, newTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
 import { clamp } from "../lib/time";
+import { keyTimes, shiftKeys, shiftedKeys } from "../lib/keyframes";
 import { IconDuplicate, IconEye, IconEyeOff, IconFilm, IconMusic, IconMute, IconSplit, IconText, IconTrash, IconTrimEnd, IconTransition, IconTrimStart, IconVolume, IconZoomIn, IconZoomOut } from "./Icons";
 
 const HEAD_W = 132;
@@ -505,6 +506,7 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
             if (!f.track.main) c.start = orig.start + dt;
             c.duration = orig.duration - dt;
             c.inPoint = Math.max(0, orig.inPoint + dt * orig.speed);
+            c.keyframes = shiftedKeys(orig.keyframes, -dt);
             if (!f.track.main) resolveOverlapsLeft(f.track, c);
           } else {
             const maxD = maxDuration(orig, m);
@@ -587,6 +589,15 @@ const ClipView = memo(function ClipView({ clip, media, zoom, height, selected, v
           {clip.fadeOut > 0 && <path d={`M${w} ${height - 6} L${w - clip.fadeOut * zoom} 0 L${w} 0Z`} />}
         </svg>
       )}
+      {selected && clip.keyframes && (
+        <span className="clip-keys" aria-hidden="true">
+          {keyTimes(clip)
+            .filter((t) => t >= -1e-6 && t <= clip.duration + 1e-6)
+            .map((t) => (
+              <span key={t} className="clip-key" style={{ left: t * zoom }} />
+            ))}
+        </span>
+      )}
       <span className="trim left" onPointerDown={onPointerDown("trim-left")} aria-hidden="true" />
       <span className="trim right" onPointerDown={onPointerDown("trim-right")} aria-hidden="true" />
     </div>
@@ -601,6 +612,7 @@ function resolveOverlapsLeft(t: Track, c: Clip) {
     c.start += fix;
     c.duration -= fix;
     c.inPoint += fix * c.speed;
+    shiftKeys(c, -fix);
   }
 }
 
