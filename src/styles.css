@@ -3690,3 +3690,114 @@ body.reorder-line::after {
   width: 22px;
   height: 22px;
 }
+
+/* ------------------------------------------------------------------ smoother drags and trims */
+
+/* Trim handles: a wider grab area, a bar that lights up on hover, and stays lit while you drag it. */
+.trim {
+  width: clamp(5px, 26%, 12px);
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.trim::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.85);
+  opacity: 0;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+.trim.left::before {
+  left: 3px;
+}
+.trim.right::before {
+  right: 3px;
+}
+.clip:hover .trim::before {
+  opacity: 0.55;
+}
+.clip .trim:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+.clip .trim:hover::before {
+  opacity: 1;
+}
+.trim.touching {
+  width: clamp(4px, 22%, 9px);
+}
+.clip.narrow .trim::before,
+.clip.narrow .trim::after {
+  display: none;
+}
+body.trimming .clip.lifted {
+  box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 1px rgba(255, 107, 61, 0.35), 0 6px 18px rgba(0, 0, 0, 0.45);
+  z-index: 3;
+}
+body.trimming .clip.lifted .trim {
+  background: var(--accent);
+}
+
+/* The clip being moved rides above the others; on the magnetic main track it waits as an outlined slot
+   while a copy follows the pointer. */
+body.dragging .clip.lifted {
+  z-index: 4;
+  box-shadow: inset 0 0 0 2px var(--accent), 0 8px 22px rgba(0, 0, 0, 0.5);
+  filter: brightness(1.08);
+}
+body.dragging .track-row.main .clip.lifted {
+  filter: none;
+  opacity: 0.55;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0 6px, transparent 6px 12px);
+}
+body.dragging .clip:not(.lifted) {
+  transition: left 0.09s ease-out, box-shadow 0.1s;
+}
+
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 79;
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  background: var(--video);
+  box-shadow: inset 0 0 0 2px var(--accent), 0 14px 32px rgba(0, 0, 0, 0.55);
+  opacity: 0.92;
+  pointer-events: none;
+  will-change: transform;
+}
+.drag-ghost.image {
+  background: #3f3a2e;
+}
+.drag-ghost.audio {
+  background: var(--audio);
+}
+.drag-ghost.text {
+  background: var(--text-clip);
+}
+.drag-ghost-img {
+  position: absolute;
+  inset: 0;
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+  opacity: 0.85;
+}
+.drag-ghost-label {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.clip.selected .trim::before {
+  display: none;
+}

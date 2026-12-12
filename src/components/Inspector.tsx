@@ -227,19 +227,34 @@ function MyStylesSection({ clip }: { clip: Clip }) {
   );
 }
 
+/** Ends the length slider can have; it moves to the next one as a photo or title gets longer. */
+const LENGTH_STOPS = [60, 300, 900, 1800, 3600];
+
 /** How long a photo or a title stays on screen; video and audio get their length from trimming. */
 function LengthSection({ clip }: { clip: Clip }) {
   const setDuration = useStore((s) => s.setClipDuration);
+  // While the slider is being dragged its end stays where it was, so it cannot run away from the pointer.
+  const settled = useStore((s) => (s.txBase ? findClip(s.txBase, clip.id)?.clip.duration : undefined)) ?? clip.duration;
   return (
     <Section title="On screen for">
       <div className="chips" role="group" aria-label="Length presets">
-        {[1, 2, 3, 5, 10].map((v) => (
+        {[1, 3, 5, 10, 30, 60, 300].map((v) => (
           <button key={v} className="chip" aria-pressed={Math.abs(clip.duration - v) < 1e-3} onClick={() => setDuration(clip.id, v)}>
-            {v} s
+            {v < 60 ? `${v} s` : `${v / 60} min`}
           </button>
         ))}
       </div>
-      <Slider label="Length" value={clip.duration} min={0.1} max={Math.max(60, clip.duration)} step={0.1} unit="s" onChange={(v) => setDuration(clip.id, v)} />
+      {/* No upper limit: the slider's end grows with the clip, and any length can be typed (also as m:ss). */}
+      <Slider
+        label="Length"
+        value={clip.duration}
+        min={0.1}
+        max={Math.max(clip.duration, LENGTH_STOPS.find((m) => m >= settled * 1.25) ?? Math.ceil((settled * 1.25) / 3600) * 3600)}
+        step={0.1}
+        unit="s"
+        inputMax={24 * 3600}
+        onChange={(v) => setDuration(clip.id, v)}
+      />
     </Section>
   );
 }

@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TOOLS, useStore, type Tool } from "../store";
 import type { Clip, Marker, Media, Project, Track } from "../types";
-import { TRANSITIONS, clipEnd, cutBefore, findClip, newTrack, packTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
+import { MIN_CLIP, TRANSITIONS, clipEnd, cutBefore, findClip, maxDuration, newTrack, packTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
 import { clamp, formatTime, uid } from "../lib/time";
 import { keyTimes } from "../lib/keyframes";
 import * as edit from "../lib/edit";
@@ -85,6 +85,25 @@ export function laneAt(x: number, y: number): HTMLElement | undefined {
   return document.elementsFromPoint(x, y).find((n) => (n as HTMLElement).dataset?.trackId || (n as HTMLElement).dataset?.newTrack) as HTMLElement | undefined;
 }
 
+/**
+ * The lane the pointer is over, or, when it is over the track headers or just outside the lanes but still
+ * level with the timeline, the lane at the same height. Undefined when the pointer is above or below the
+ * timeline altogether, so a drag can keep the row it had.
+ */
+export function laneNear(x: number, y: number): HTMLElement | undefined {
+  const hit = laneAt(x, y);
+  if (hit) return hit;
+  const el = scroller;
+  if (!el) return undefined;
+  const r = el.getBoundingClientRect();
+  if (y < r.top + RULER_H || y > r.bottom) return undefined;
+  for (const n of document.querySelectorAll<HTMLElement>(".timeline .lane[data-track-id], .timeline [data-new-track]")) {
+    const b = n.getBoundingClientRect();
+    if (y >= b.top && y < b.bottom) return n;
+  }
+  return undefined;
+}
+
 const fmtDelta = (dt: number, fps: number) => `${dt < 0 ? "−" : "+"}${formatTime(Math.abs(dt), fps)}`;
 
 function tip(ev: PointerEvent | null, text: string | null) {
@@ -95,13 +114,30 @@ function tip(ev: PointerEvent | null, text: string | null) {
   useStore.setState({ dragTip: { x: ev.clientX, y: ev.clientY, text } });
 }
 
+/** How close to the edge of the timeline (in pixels) the pointer has to get before the view starts to scroll. */
+const EDGE = 40;
+
+/** Scroll speed in pixels per frame for a pointer `over` pixels into (or past) the edge zone. */
+const edgeSpeed = (over: number) => Math.sign(over) * Math.min(60, 3 + Math.abs(over) * 0.45);
+
 /**
- * Follows a pointer drag on the window. dx includes how far the view scrolled meanwhile,
- * and holding the pointer near the left or right edge scrolls the timeline.
+ * Follows a pointer drag on the window, also when the pointer leaves the timeline or the app window.
+ * The pointer is captured once the drag starts, moves are handled once per frame (so a fast mouse never
+ * queues up work), dx includes how far the view scrolled meanwhile, and holding the pointer near or past
+ * an edge keeps scrolling the timeline. Escape cancels the drag when `onCancel` is given.
  */
 function dragSession(
-  e: { clientX: number; clientY: number },
-  opts: { threshold?: number; cursor?: string; onStart?: () => void; onMove: (ev: PointerEvent, dx: number, dy: number) => void; onEnd?: (moved: boolean, ev: PointerEvent) => void },
+  e: { clientX: number; clientY: number; pointerId?: number },
+  opts: {
+    threshold?: number;
+    cursor?: string;
+    /** Also scroll up and down when the pointer nears the top or bottom of the tracks. */
+    vscroll?: boolean;
+    onStart?: () => void;
+    onMove: (ev: PointerEvent, dx: number, dy: number) => void;
+    onEnd?: (moved: boolean, ev: PointerEvent) => void;
+    onCancel?: () => void;
+  },
 ) {
   const sx = e.clientX;
   const sy = e.clientY;
@@ -109,51 +145,119 @@ function dragSession(
   const sl0 = el?.scrollLeft ?? 0;
   const th = opts.threshold ?? 3;
   let started = false;
+  let done = false;
   let last: PointerEvent | null = null;
+  let dirty = false;
   let raf = 0;
+  let captured: { node: Element; id: number } | null = null;
+
+  const capture = (ev: PointerEvent) => {
+    const node = el ?? document.documentElement;
+    try {
+      node.setPointerCapture(ev.pointerId);
+      captured = { node, id: ev.pointerId };
+    } catch {
+      // Not every pointer can be captured (synthetic events); the window listeners still follow it.
+    }
+  };
   const run = (ev: PointerEvent) => {
     const dx = ev.clientX - sx + ((el?.scrollLeft ?? 0) - sl0);
     const dy = ev.clientY - sy;
     if (!started) {
       if (Math.abs(ev.clientX - sx) < th && Math.abs(dy) < th) return;
       started = true;
+      capture(ev);
       opts.onStart?.();
       document.body.classList.add("drag-active");
       if (opts.cursor) document.body.classList.add(opts.cursor);
     }
     opts.onMove(ev, dx, dy);
   };
-  const tick = () => {
+  const frame = () => {
     raf = 0;
-    if (!last || !started || !el) return;
-    const r = el.getBoundingClientRect();
-    const lo = r.left + HEAD_W + 28;
-    const hi = r.right - 28;
-    const v = last.clientX < lo ? last.clientX - lo : last.clientX > hi ? last.clientX - hi : 0;
-    if (!v) return;
-    const before = el.scrollLeft;
-    el.scrollLeft += clamp(v * 0.6, -36, 36);
-    if (el.scrollLeft !== before) run(last);
-    raf = requestAnimationFrame(tick);
+    if (!last || done) return;
+    let again = false;
+    if (started && el) {
+      const r = el.getBoundingClientRect();
+      const lo = r.left + HEAD_W + EDGE;
+      const hi = r.right - EDGE;
+      const over = last.clientX < lo ? last.clientX - lo : last.clientX > hi ? last.clientX - hi : 0;
+      if (over) {
+        // Keep going while the pointer stays at the edge: the content grows as the clip moves out.
+        el.scrollLeft += edgeSpeed(over);
+        dirty = true;
+        again = true;
+      }
+      if (opts.vscroll && el.scrollHeight > el.clientHeight + 1) {
+        const top = r.top + RULER_H + EDGE / 2;
+        const bottom = r.bottom - EDGE / 2;
+        const vy = last.clientY < top ? last.clientY - top : last.clientY > bottom ? last.clientY - bottom : 0;
+        if (vy) {
+          const before = el.scrollTop;
+          el.scrollTop += edgeSpeed(vy) * 0.6;
+          if (el.scrollTop !== before) dirty = true;
+          again = true;
+        }
+      }
+    }
+    if (dirty) {
+      dirty = false;
+      run(last);
+    }
+    if (again) raf = requestAnimationFrame(frame);
   };
   const move = (ev: PointerEvent) => {
+    if (e.pointerId !== undefined && ev.pointerId !== e.pointerId) return;
     last = ev;
-    run(ev);
-    if (!raf) raf = requestAnimationFrame(tick);
+    dirty = true;
+    if (!raf) raf = requestAnimationFrame(frame);
   };
-  const up = (ev: PointerEvent) => {
+  const cleanup = () => {
+    done = true;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("blur", lost);
     cancelAnimationFrame(raf);
+    if (captured) {
+      try {
+        if (captured.node.hasPointerCapture(captured.id)) captured.node.releasePointerCapture(captured.id);
+      } catch {
+        // Already released.
+      }
+    }
     document.body.classList.remove("drag-active");
     if (opts.cursor) document.body.classList.remove(opts.cursor);
     tip(null, null);
+  };
+  const up = (ev: PointerEvent) => {
+    if (e.pointerId !== undefined && ev.pointerId !== e.pointerId) return;
+    if (done) return;
+    // The last move may still be waiting for its frame: apply it so the drop lands where the pointer is.
+    if (dirty || !started) run(ev);
+    cleanup();
     opts.onEnd?.(started, ev);
+  };
+  const key = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape" || !started || !opts.onCancel) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cleanup();
+    opts.onCancel();
+  };
+  // If the window loses focus mid-drag (alt-tab, a system dialog) the release never arrives: finish here.
+  const lost = () => {
+    if (done) return;
+    cleanup();
+    if (last) opts.onEnd?.(started, last);
+    else opts.onEnd?.(false, new PointerEvent("pointerup", { clientX: sx, clientY: sy }));
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
+  window.addEventListener("keydown", key, true);
+  window.addEventListener("blur", lost);
 }
 
 /** Moves `dt` so the nearest of `edges` lands on a snap point. Returns the new dt and where it snapped. */
@@ -226,6 +330,25 @@ export function Timeline() {
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
 
+  // Dragging something in from the library (or the computer) near an edge scrolls the timeline too.
+  // The browser repeats dragover a few times a second even while the pointer rests, which keeps it going.
+  useEffect(() => {
+    const el = scrollRef.current!;
+    const onDragOver = (e: DragEvent) => {
+      const r = el.getBoundingClientRect();
+      const lo = r.left + HEAD_W + EDGE;
+      const hi = r.right - EDGE;
+      const over = e.clientX < lo ? e.clientX - lo : e.clientX > hi ? e.clientX - hi : 0;
+      if (over) el.scrollLeft += edgeSpeed(over) * 2.5;
+      const top = r.top + RULER_H + EDGE / 2;
+      const bottom = r.bottom - EDGE / 2;
+      const vy = e.clientY < top ? e.clientY - top : e.clientY > bottom ? e.clientY - bottom : 0;
+      if (vy) el.scrollTop += edgeSpeed(vy) * 1.5;
+    };
+    el.addEventListener("dragover", onDragOver);
+    return () => el.removeEventListener("dragover", onDragOver);
+  }, []);
+
   // Keep the playhead visible while playing, and when a shortcut jumps it out of view.
   useEffect(
     () =>
@@ -295,6 +418,7 @@ export function Timeline() {
         </div>
       </div>
       <StatusBar />
+      <DragGhostView />
       <DragTipView />
     </section>
   );
@@ -988,6 +1112,7 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
   const [razorX, setRazorX] = useState<number | null>(null);
   const tool = useStore((s) => s.tool);
   const fps = useStore((s) => s.project.fps);
+  const lifted = useStore((s) => s.lifted.length > 0 && s.lifted.includes(clip.id));
 
   const onPointerDown = (grip: Grip) => (e: React.PointerEvent) => {
     if (e.button !== 0 || track.locked) return;
@@ -1020,10 +1145,18 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
   const label = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing media");
   const showWaveStrip = clip.kind === "video" && !!media?.waveform && clip.volume > 0 && ch >= 40;
   const prevTouch = index > 0 && Math.abs(clipEnd(track.clips[index - 1]) - clip.start) < edit.TOUCH;
+  const trimTip =
+    tool === "roll"
+      ? "Drag to roll this cut"
+      : tool === "ripple"
+        ? "Drag to ripple trim"
+        : clip.kind === "image" || clip.kind === "text"
+          ? "Drag to make it as long or short as you like\nShift pushes the clips after it"
+          : "Drag to trim\nShift pushes the clips after it";
 
   return (
     <div
-      className={`clip ${clip.kind}${selected ? " selected" : ""}${missing ? " missing" : ""}${clip.linkId ? " linked" : ""}${clip.color ? " colored" : ""}`}
+      className={`clip ${clip.kind}${selected ? " selected" : ""}${missing ? " missing" : ""}${clip.linkId ? " linked" : ""}${clip.color ? " colored" : ""}${lifted ? " lifted" : ""}${w < 36 ? " narrow" : ""}`}
       style={{ left: x, width: w, height: ch, ["--clip-color" as string]: clip.color }}
       onPointerDown={onPointerDown("body")}
       onPointerMove={(e) => {
@@ -1096,8 +1229,8 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
       {selected && !track.locked && tool === "select" && w > 48 && clip.kind !== "text" && <FadeHandles clip={clip} zoom={zoom} />}
       {selected && !track.locked && tool === "select" && clip.kind === "audio" && <VolumeLine clip={clip} height={ch} />}
       {razorX !== null && <span className="razor-line" style={{ left: razorX }} aria-hidden="true" />}
-      <span className={`trim left${prevTouch ? " touching" : ""}`} onPointerDown={onPointerDown("start")} data-tip={tool === "roll" ? "Drag to roll this cut" : tool === "ripple" ? "Drag to ripple trim" : "Drag to trim"} aria-hidden="true" />
-      <span className="trim right" onPointerDown={onPointerDown("end")} data-tip={tool === "roll" ? "Drag to roll this cut" : tool === "ripple" ? "Drag to ripple trim" : "Drag to trim"} aria-hidden="true" />
+      <span className={`trim left${prevTouch ? " touching" : ""}`} onPointerDown={onPointerDown("start")} data-tip={trimTip} aria-hidden="true" />
+      <span className="trim right" onPointerDown={onPointerDown("end")} data-tip={trimTip} aria-hidden="true" />
     </div>
   );
 });
@@ -1121,25 +1254,54 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
   const rows = edit.tracksFor(s.project, kind, false);
   const fromRow = rows.findIndex((t) => t.id === track.id);
   let rowDelta = 0;
+  // Where the clip goes stays put while the pointer is off the lanes (over the headers, above or below the
+  // timeline), so leaving the timeline never throws the clip back to where it started.
+  let target = track.id;
+  let makeNew = false;
+  // A new track keeps the same id for the whole drag, so the pointer can sit on it without it flickering away.
+  const newId = uid("t");
+  // Where in the clip it was grabbed, so the floating copy stays under the same spot of the pointer.
+  const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const media = clip.mediaId ? s.media[clip.mediaId] : undefined;
+  const ghostBase = {
+    w: clamp(clip.duration * s.zoom, 24, 420),
+    h: clamp(box.height, 24, 72),
+    kind: clip.kind,
+    label: clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Clip"),
+    image: clip.kind === "image" ? media?.previewUrl : media?.thumbs?.url,
+    color: clip.color,
+  };
+  const grabX = clamp(e.clientX - box.left, 8, ghostBase.w - 8);
+  const grabY = clamp(e.clientY - box.top, 4, ghostBase.h - 4);
+  const finish = () => {
+    setSnapAt(null);
+    useStore.setState({ dragGhost: null, lifted: [] });
+  };
 
   dragSession(e, {
     cursor: "dragging",
-    onStart: () => useStore.getState().begin(),
+    vscroll: true,
+    onStart: () => {
+      useStore.getState().begin();
+      useStore.setState({ lifted: ids });
+    },
     onMove: (ev, dx) => {
       const st = useStore.getState();
       const tol = st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0;
       const copy = ev.altKey;
-      const lane = laneAt(ev.clientX, ev.clientY);
+      const lane = laneNear(ev.clientX, ev.clientY);
       const pointerT = timeAtX(ev.clientX);
       let snapped: number | null = null;
       let dt = dx / st.zoom;
+      let floating = false;
 
       if (single) {
         // One clip (with its linked clips): may change rows, go onto or off the main track, or start a new track.
-        let target = track.id;
-        let makeNew = false;
-        if (lane?.dataset.newTrack) makeNew = true;
-        else if (lane?.dataset.trackId && lane.dataset.trackKind === kind && !lane.dataset.locked) target = lane.dataset.trackId;
+        if (lane?.dataset.newTrack || (lane && lane.dataset.trackId === newId)) makeNew = true;
+        else if (lane?.dataset.trackId && lane.dataset.trackKind === kind && !lane.dataset.locked) {
+          target = lane.dataset.trackId;
+          makeNew = false;
+        }
         const sn = snapEdges([orig.start, clipEnd(orig)], dt, pts, tol);
         dt = sn.dt;
         snapped = sn.at;
@@ -1156,7 +1318,7 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
           }
           let dest = p.tracks.find((t) => t.id === target) ?? from;
           if (makeNew) {
-            dest = newTrack(kind);
+            dest = { ...newTrack(kind), id: newId };
             edit.insertTrack(p, dest);
           }
           if (dest !== from) {
@@ -1164,8 +1326,11 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
             dest.clips.push(c);
           }
           if (dest.main) {
+            // The main track keeps its clips back to back, so the clip waits in the slot it would drop into
+            // and a copy of it follows the pointer.
             edit.insertOnMain(dest, c, pointerT);
             snapped = null;
+            floating = true;
           } else {
             c.start = Math.max(0, orig.start + dt);
             if (st.overwrite) edit.overwriteRange(dest, c.start, clipEnd(c), new Set([c.id]));
@@ -1175,7 +1340,7 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
           moved = c.start - orig.start;
           const partners = ids.filter((id) => id !== clip.id);
           if (partners.length) edit.moveClips(p, partners, moved, { overwrite: st.overwrite, copy });
-        });
+        }, { keepTracks: true });
         tip(ev, `${copy ? "Copy · " : ""}${makeNew ? "New track · " : ""}${formatTime(Math.max(0, orig.start + moved), st.project.fps)}  ${fmtDelta(moved, st.project.fps)}`);
       } else {
         // A group keeps its shape: it moves in time and up or down whole rows.
@@ -1189,14 +1354,24 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
         let applied = 0;
         st.updateFromBase((p) => {
           applied = edit.moveClips(p, ids, dt, { trackDelta: rowDelta, overwrite: st.overwrite, copy }).dt;
-        });
+        }, { keepTracks: true });
         tip(ev, `${copy ? "Copy" : "Move"} ${ids.length} clips  ${fmtDelta(applied, st.project.fps)}`);
       }
       setSnapAt(snapped);
+      // Off the timeline the clip can only follow along the time axis, so a copy also rides with the pointer.
+      const r = scroller?.getBoundingClientRect();
+      if (r && (ev.clientY < r.top || ev.clientY > r.bottom || ev.clientX < r.left + HEAD_W || ev.clientX > r.right)) floating = true;
+      useStore.setState({
+        dragGhost: floating && single ? { ...ghostBase, x: ev.clientX - grabX, y: ev.clientY - grabY } : null,
+      });
     },
     onEnd: (moved) => {
-      setSnapAt(null);
+      finish();
       if (moved) useStore.getState().end();
+    },
+    onCancel: () => {
+      finish();
+      useStore.getState().cancel();
     },
   });
 }
@@ -1206,26 +1381,53 @@ function startTrim(e: React.PointerEvent, clip: Clip, side: "start" | "end", rip
   const partners = clip.linkId ? companions(clip.id).filter((id) => id !== clip.id && findClip(s.project, id)?.clip.linkId === clip.linkId) : [];
   const edge = side === "start" ? clip.start : clipEnd(clip);
   const pts = edit.snapPoints(s.project, new Set([clip.id, ...partners]), s.time);
+  const media = clip.mediaId ? s.media[clip.mediaId] : undefined;
+  // Photos and titles have no footage to run out of, so they stretch as far as you drag.
+  const endless = clip.kind === "image" || clip.kind === "text";
+  const finish = () => {
+    setSnapAt(null);
+    useStore.setState({ lifted: [] });
+  };
   dragSession(e, {
     cursor: "trimming",
     threshold: 1,
-    onStart: () => useStore.getState().begin(),
+    onStart: () => {
+      useStore.getState().begin();
+      useStore.setState({ lifted: [clip.id] });
+    },
     onMove: (ev, dx) => {
       const st = useStore.getState();
       const tol = st.snap && !ev.ctrlKey ? SNAP_PX / st.zoom : 0;
       const sn = snapEdges([edge], dx / st.zoom, pts, tol);
+      // Holding Shift (or Alt) while trimming pushes the clips after it along, like the Ripple tool.
+      const rip = ripple || ev.shiftKey || ev.altKey;
       let applied = 0;
       st.updateFromBase((p) => {
-        applied = edit.trimClip(p, clip.id, side, sn.dt, st.media, ripple);
-        for (const id of partners) edit.trimClip(p, id, side, applied, st.media, ripple);
-      });
+        applied = edit.trimClip(p, clip.id, side, sn.dt, st.media, rip);
+        for (const id of partners) edit.trimClip(p, id, side, applied, st.media, rip);
+      }, { keepTracks: true });
       setSnapAt(sn.at !== null && Math.abs(sn.dt - applied) < 1e-6 ? sn.at : null);
       const now = findClip(useStore.getState().project, clip.id)?.clip;
-      tip(ev, now ? `${ripple ? "Ripple trim · " : ""}${formatTime(now.duration, st.project.fps)} long  ${fmtDelta(side === "end" ? applied : -applied, st.project.fps)}` : null);
+      if (!now) return tip(ev, null);
+      const fps = st.project.fps;
+      // Say why the edge stopped short of the pointer, so a blocked trim never feels broken.
+      let why = "";
+      if (Math.abs(sn.dt - applied) > 0.5 / fps) {
+        if (now.duration <= MIN_CLIP + 1e-6) why = "\nShortest a clip can be";
+        else if (!endless && side === "end" && now.duration >= maxDuration(now, media) - 1e-3) why = "\nEnd of the footage";
+        else if (!endless && side === "start" && edit.headroom(now) < 1e-3) why = "\nStart of the footage";
+        else if (side === "start" && now.start <= 1e-6) why = "\nStart of the timeline";
+        else if (!rip) why = "\nNext to another clip · hold Shift to push it along";
+      }
+      tip(ev, `${rip ? "Ripple trim · " : ""}${formatTime(now.duration, fps)} long  ${fmtDelta(side === "end" ? applied : -applied, fps)}${why}`);
     },
     onEnd: (moved) => {
-      setSnapAt(null);
+      finish();
       if (moved) useStore.getState().end();
+    },
+    onCancel: () => {
+      finish();
+      useStore.getState().cancel();
     },
   });
 }
@@ -1453,6 +1655,22 @@ function OsDropGuide({ zoom }: { zoom: number }) {
   return (
     <div className="os-drop-line" style={{ left: HEAD_W + drop.t * zoom }} aria-hidden="true">
       <span>{drop.count > 1 ? `Drop ${drop.count} files here` : "Drop here"}</span>
+    </div>
+  );
+}
+
+/** The copy of a grabbed clip that rides under the pointer while the real one waits in the slot it would drop into. */
+function DragGhostView() {
+  const g = useStore((s) => s.dragGhost);
+  if (!g) return null;
+  return (
+    <div
+      className={`drag-ghost ${g.kind}`}
+      style={{ transform: `translate3d(${g.x}px, ${g.y}px, 0)`, width: g.w, height: g.h, ["--clip-color" as string]: g.color }}
+      aria-hidden="true"
+    >
+      {g.image && <span className="drag-ghost-img" style={{ backgroundImage: `url("${g.image}")` }} />}
+      <span className="drag-ghost-label">{g.label}</span>
     </div>
   );
 }

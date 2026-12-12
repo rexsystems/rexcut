@@ -14,10 +14,12 @@ interface SliderProps {
   onChange: (v: number) => void;
   /** Extra control at the end of the label row, such as a keyframe button. */
   extra?: ReactNode;
+  /** Largest value that may be typed in the field, when it can go past the end of the slider. */
+  inputMax?: number;
 }
 
 /** Range slider plus a numeric field. A full drag counts as one undo step. */
-export function Slider({ label, value, min, max, step, display = 1, unit = "", reset, onChange, extra }: SliderProps) {
+export function Slider({ label, value, min, max, step, display = 1, unit = "", reset, onChange, extra, inputMax }: SliderProps) {
   const id = useId();
   const { begin, end } = useStore.getState();
   const shown = +(value * display).toFixed(step * display < 1 ? 2 : 0);
@@ -25,8 +27,13 @@ export function Slider({ label, value, min, max, step, display = 1, unit = "", r
 
   const commitText = () => {
     if (text === null) return;
-    const v = parseFloat(text.replace(",", "."));
-    if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v / display)));
+    const typed = text.trim().replace(",", ".");
+    // Seconds can also be typed as m:ss or h:mm:ss.
+    const v =
+      unit === "s" && typed.includes(":")
+        ? typed.split(":").reduce((acc, part) => acc * 60 + (parseFloat(part) || 0), 0)
+        : parseFloat(typed);
+    if (Number.isFinite(v)) onChange(Math.min(inputMax ?? max, Math.max(min, v / display)));
     setText(null);
   };
 
@@ -68,7 +75,7 @@ export function Slider({ label, value, min, max, step, display = 1, unit = "", r
         onKeyDown={begin}
         onKeyUp={end}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        style={{ ["--fill" as string]: `${((value - min) / (max - min)) * 100}%` }}
+        style={{ ["--fill" as string]: `${Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100))}%` }}
       />
     </div>
   );

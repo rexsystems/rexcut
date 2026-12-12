@@ -296,3 +296,27 @@ test("selection helpers", () => {
   const pts = snapPoints(p, new Set(["a"]), 1.5);
   assert.ok(pts.includes(1.5) && pts.includes(3) && !pts.includes(2));
 });
+
+test("photos stretch to any length from either edge; video stays inside its footage", () => {
+  const img: Media = { id: "img", path: "/img.png", name: "img", kind: "image", duration: 0, width: 800, height: 600, fps: 0, hasAudio: false, size: 1, proxy: "none" };
+  const media = { ...MEDIA, img };
+  const photo: Clip = { ...baseClip("image", 10, 5), id: "p", mediaId: "img" };
+  const { p, t } = withOverlay(photo);
+  // Far past a minute, on a free track.
+  near(trimClip(p, "p", "end", 600, media), 600);
+  near(t.clips[0].duration, 605);
+  // The start edge goes back to the start of the timeline, never past it.
+  near(trimClip(p, "p", "start", -50, media), -10);
+  near(t.clips[0].start, 0);
+  near(t.clips[0].duration, 615);
+  near(t.clips[0].inPoint, 0, "a photo has no footage to move through");
+
+  // On the magnetic main track too.
+  const q = newProject();
+  const main = q.tracks.find((x) => x.main)!;
+  main.clips = [{ ...baseClip("image", 0, 5), id: "p2", mediaId: "img" }, clip("v", 5, 4)];
+  near(trimClip(q, "p2", "end", 3600, media), 3600);
+  near(main.clips[0].duration, 3605);
+  // A 100 s video clip with 4 s showing only grows by what is left of its footage.
+  near(trimClip(q, "v", "end", 500, media), 96);
+});

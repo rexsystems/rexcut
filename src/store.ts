@@ -56,6 +56,18 @@ export interface DragTip {
   text: string;
 }
 
+/** A copy of the grabbed clip that rides under the pointer while the real clip waits in its slot. */
+export interface DragGhost {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: string;
+  label: string;
+  image?: string | null;
+  color?: string;
+}
+
 export interface Toast {
   id: string;
   kind: "info" | "error";
@@ -139,6 +151,9 @@ interface State {
   /** Where files dragged in from the computer would land, for the drop guide. */
   osDrop: { trackId: string | null; t: number; count: number } | null;
   dragTip: DragTip | null;
+  dragGhost: DragGhost | null;
+  /** The clips being dragged right now, drawn lifted. */
+  lifted: string[];
   /** A track or marker whose name is being typed in place. */
   renaming: { kind: "track" | "marker"; id: string } | null;
 }
@@ -146,9 +161,11 @@ interface State {
 interface Actions {
   update: (recipe: (p: Project) => void, opts?: { history?: boolean }) => void;
   /** During a gesture: re-apply `recipe` to the snapshot taken by `begin`, so each move starts from the same state. */
-  updateFromBase: (recipe: (p: Project) => void) => void;
+  updateFromBase: (recipe: (p: Project) => void, opts?: { keepTracks?: boolean }) => void;
   begin: () => void;
   end: () => void;
+  /** Throws away the gesture in progress and puts the project back as it was when it started. */
+  cancel: () => void;
   undo: () => void;
   redo: () => void;
   loadProject: (p: Project, path: string | null) => void;
@@ -253,10 +270,12 @@ function trackFor(p: Project, kind: TrackKind, preferMain: boolean): Track {
 
 const insertTrack = (p: Project, t: Track) => edit.insertTrack(p, t);
 
-function normalize(p: Project) {
+function normalize(p: Project, keepTracks = false) {
   // Drop empty tracks, but always keep the main track and one audio track as drop targets.
+  // In the middle of a drag they stay, so rows do not jump around under the pointer.
   let audioKept = false;
   p.tracks = p.tracks.filter((t) => {
+    if (keepTracks) return true;
     if (t.main || t.keep || t.clips.length > 0) return true;
     if (t.kind === "audio" && !audioKept && !p.tracks.some((x) => x.kind === "audio" && x.clips.length > 0)) {
       audioKept = true;
@@ -307,6 +326,8 @@ export const useStore = create<Store>((set, get) => ({
   loop: false,
   osDrop: null,
   dragTip: null,
+  dragGhost: null,
+  lifted: [],
   renaming: null,
 
   update(recipe, opts) {
@@ -318,11 +339,11 @@ export const useStore = create<Store>((set, get) => ({
     set({ project: next, ...(history ? pushHistory(s, s.project) : { dirty: true }) });
   },
 
-  updateFromBase(recipe) {
+  updateFromBase(recipe, opts) {
     const s = get();
     const next = clone(s.txBase ?? s.project);
     recipe(next);
-    normalize(next);
+    normalize(next, opts?.keepTracks);
     set({ project: next, dirty: true });
   },
 
@@ -333,8 +354,18 @@ export const useStore = create<Store>((set, get) => ({
   end() {
     const s = get();
     if (!s.txBase) return;
-    if (s.txBase !== s.project) set({ ...pushHistory(s, s.txBase), txBase: null });
-    else set({ txBase: null });
+    if (s.txBase !== s.project) {
+      // A drag may have kept an emptied track so the rows held still; tidy it away now.
+      const tidy = clone(s.project);
+      normalize(tidy);
+      set({ project: tidy, ...pushHistory(s, s.txBase), txBase: null });
+    } else set({ txBase: null });
+  },
+
+  cancel() {
+    const s = get();
+    if (!s.txBase) return;
+    set({ project: s.txBase, txBase: null });
   },
 
   undo() {
