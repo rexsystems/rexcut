@@ -303,7 +303,7 @@ mod tests {
         let mut last = 0.0;
         let out = reverse_to(ff.clone(), d.join("out.mp4"), src, 0.5, 3.0, Arc::new(AtomicBool::new(false)), &mut |p| last = p).await.unwrap();
         assert_eq!(last, 1.0);
-        let raw = stdout(&ff, &[], &out, &["-vf", "scale=1:1:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"]).await;
+        let raw = stdout(&ff, &[], &out, &["-vf", "scale=1:1:flags=area,format=gray", ff.vfr_args()[0], "passthrough", "-f", "rawvideo", "-"]).await;
         assert_eq!(raw.len(), 90, "3 s at 30 fps");
         assert!(raw.windows(2).all(|w| w[0] >= w[1]), "never goes forwards: {raw:?}");
         assert!((raw[0] as i32 - raw[89] as i32 - 178).abs() < 30, "from the last frame to the first: {} {}", raw[0], raw[89]);
