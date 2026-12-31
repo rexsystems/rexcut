@@ -75,7 +75,11 @@ const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 function extract(archive, into) {
   mkdirSync(into, { recursive: true });
   if (archive.endsWith(".zip") && process.platform !== "win32") execFileSync("unzip", ["-q", "-o", archive, "-d", into]);
-  else execFileSync("tar", ["-xf", archive, "-C", into]);
+  else {
+    // In Git Bash, plain "tar" is GNU tar, which takes "C:" for another computer and can't open zips. Windows has its own.
+    const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xf", archive, "-C", into]);
+  }
 }
 
 /** Finds a file by name anywhere under `dir`. */
