@@ -14,7 +14,10 @@ import { ExportDialog } from "./components/ExportDialog";
 import { IconClose } from "./components/Icons";
 import { Home, HomeBar } from "./components/Home";
 import { useWindowFrame } from "./components/TitleBar";
+import { ActivityBar } from "./components/ActivityBar";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { VersionsDialog } from "./components/VersionsDialog";
+import { checkForUpdate, startEffects, stopRecording } from "./lib/effects";
 import { ContextMenu } from "./components/ContextMenu";
 import { EditorTour, ShortcutsDialog, Welcome, maybeStartTour } from "./components/Onboarding";
 import { clipEnd } from "./lib/timeline";
@@ -25,6 +28,8 @@ export function App() {
   useDesktopIntegration(setDropping);
   useWindowFrame();
   useEffect(() => startAutosave(), []);
+  useEffect(() => startEffects(), []);
+  useEffect(() => void checkForUpdate(), []);
 
   return (
     <>
@@ -34,6 +39,8 @@ export function App() {
       <EditorTour />
       <ShortcutsDialog />
       <ConfirmDialog />
+      <VersionsDialog />
+      <ActivityBar />
       {dropping && view === "editor" && (
         <div className="drop-overlay" aria-hidden="true">
           <p>Drop to import</p>
@@ -226,6 +233,7 @@ function useDesktopIntegration(setDropping: (v: boolean) => void) {
       }),
       getCurrentWindow().onCloseRequested(async () => {
         // Autosave normally has already written everything; flush the last edit before closing.
+        if (useStore.getState().recording) await stopRecording();
         if (useStore.getState().dirty) await saveNow();
       }),
     ];
@@ -348,6 +356,8 @@ function useShortcuts() {
         s.trimToPlayhead("start");
       } else if (key === "w") {
         s.trimToPlayhead("end");
+      } else if (key === "f") {
+        s.freezeFrame();
       } else if (key === "i") {
         s.markRange("start");
       } else if (key === "o") {
@@ -378,7 +388,8 @@ function useShortcuts() {
       } else if (key === "end") {
         s.setTime(s.project.range && s.time < s.project.range.end - 1e-3 ? s.project.range.end : Infinity);
       } else if (key === "escape") {
-        if (s.tool !== "select") s.setTool("select");
+        if (s.cropping || s.picking) s.set({ cropping: null, picking: null });
+        else if (s.tool !== "select") s.setTool("select");
         else s.select([]);
       } else if (key === "=" || key === "+") {
         s.setZoom(s.zoom * 1.4);

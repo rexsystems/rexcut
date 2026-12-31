@@ -31,6 +31,8 @@ export interface Media {
   proxyProgress?: number;
   thumbs?: Thumbs;
   waveform?: Waveform;
+  /** Versions of the sound with the noise taken out, by strength. */
+  clean?: Partial<Record<DenoiseLevel, { path: string; url: string }>>;
   error?: string;
   /** Set when a saved project references a file that could not be opened. */
   missing?: boolean;
@@ -38,7 +40,7 @@ export interface Media {
 
 export type MediaPatch = Partial<Media> & { id: string };
 
-export type ClipKind = "video" | "image" | "audio" | "text";
+export type ClipKind = "video" | "image" | "audio" | "text" | "shape" | "blur";
 export type TrackKind = "visual" | "audio" | "text";
 
 /** One spoken word of a caption, in seconds from the start of its clip. */
@@ -82,6 +84,54 @@ export type TransitionKind = "dissolve" | "dipBlack" | "dipWhite" | "wipeLeft" |
 export interface Transition {
   kind: TransitionKind;
   duration: number;
+}
+
+/** Parts cut off each side of a picture, as fractions of its width and height. */
+export interface Crop {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+/** Green screen: colors close to `color` become transparent. */
+export interface ChromaKey {
+  color: string;
+  /** How far from the key color still counts, 0 to 1. */
+  range: number;
+  /** Width of the soft edge between gone and kept, 0 to 1. */
+  soft: number;
+  /** How much of the key color's tint is taken off what stays, 0 to 1. */
+  spill: number;
+}
+
+export type BlendMode = "normal" | "screen" | "lighten" | "multiply" | "darken" | "overlay" | "difference";
+
+export type DenoiseLevel = "light" | "strong";
+
+export type ShapeType = "arrow" | "line" | "rect" | "ellipse" | "star" | "bubble" | "check" | "cross" | "emoji";
+
+export interface ShapeStyle {
+  type: ShapeType;
+  /** Size in px relative to a 1080 px short side, like text. */
+  w: number;
+  h: number;
+  fill: string | null;
+  stroke: number;
+  strokeColor: string;
+  /** The character drawn by an emoji sticker. */
+  glyph?: string;
+}
+
+/** An area that hides what is under it. */
+export interface BlurRegion {
+  mode: "blur" | "pixelate";
+  /** Size as a fraction of the canvas width and height. */
+  w: number;
+  h: number;
+  /** Strength, 0 to 1. */
+  amount: number;
+  round?: boolean;
 }
 
 /** Properties that can change over the length of a clip. */
@@ -130,6 +180,28 @@ export interface Clip {
   linkId?: string;
   /** Label colour shown on the timeline. */
   color?: string;
+  crop?: Crop;
+  /** The clip shows the single frame at `inPoint` for its whole length. */
+  freeze?: boolean;
+  /**
+   * Speed changes inside the clip: how fast each of its equal parts plays compared to `speed`, which stays
+   * the average. The footage used is therefore still `duration * speed`.
+   */
+  ramp?: number[];
+  /** The footage a reversed clip was made from, so it can be turned back. */
+  reversed?: { mediaId: string; inPoint: number };
+  /** White balance, tint and tone, each from -1 to 1. */
+  temperature?: number;
+  tint?: number;
+  shadows?: number;
+  highlights?: number;
+  /** A color lookup table from the user's own files. */
+  lut?: { id: string; name: string; amount: number };
+  key?: ChromaKey;
+  blend?: BlendMode;
+  denoise?: DenoiseLevel;
+  shape?: ShapeStyle;
+  region?: BlurRegion;
 }
 
 export interface Track {
@@ -145,6 +217,8 @@ export interface Track {
   locked?: boolean;
   /** When any audio track is soloed, only soloed tracks are heard. */
   solo?: boolean;
+  /** Gets quieter while other tracks can be heard, for music under a voice. */
+  duck?: boolean;
   /** Name the user gave the track. */
   name?: string;
   /** Height of the row in the timeline, px. */

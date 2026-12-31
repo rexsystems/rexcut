@@ -1,8 +1,13 @@
 import { useStore } from "../store";
 import type { Clip, Media, Project } from "../types";
 import { clipEnd, clipHandles, cutBefore, cutProgress, fadeAt, projectDuration, type Cut } from "../lib/timeline";
+import { duckGain } from "../lib/duck";
 import { audible } from "../lib/edit";
-import { drawMedia, drawText } from "./draw";
+import { lookOf } from "../lib/look";
+import { sourceAt, speedAt } from "../lib/retime";
+import { drawMedia, drawRegion, drawText } from "./draw";
+import { Gpu } from "./gpu";
+import { drawShape } from "./shapes";
 import { animated } from "../lib/keyframes";
 import { popAlpha, popScale, stateAt } from "../lib/textAnim";
 
@@ -35,6 +40,7 @@ export class PreviewEngine {
   private unsub: () => void;
   private lastPublish = 0;
   private rate = 1;
+  private gpu = Gpu.create();
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false })!;
@@ -56,7 +62,7 @@ export class PreviewEngine {
         this.clockStart = t;
         this.clockWall = performance.now();
       }
-      if (s.project !== prev.project || s.media !== prev.media || (!s.playing && s.time !== prev.time)) this.dirty = true;
+      if (s.project !== prev.project || s.media !== prev.media || s.luts !== prev.luts || s.cropping !== prev.cropping || s.picking !== prev.picking || (!s.playing && s.time !== prev.time)) this.dirty = true;
     });
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
@@ -72,6 +78,7 @@ export class PreviewEngine {
     }
     this.slots.clear();
     this.host.remove();
+    this.gpu?.destroy();
     void this.audio?.close();
   }
 
@@ -138,33 +145,33 @@ export class PreviewEngine {
     }
   }
 
-  private slotFor(clip: Clip, m: Media): Slot | null {
-    if (!m.previewUrl) return null;
-    let slot = this.slots.get(clip.id);
-    if (slot && slot.url !== m.previewUrl) {
+  private slotFor(key: string, url: string | null | undefined, sound: boolean): Slot | null {
+    if (!url) return null;
+    let slot = this.slots.get(key);
+    if (slot && slot.url !== url) {
       slot.el.pause();
       slot.el.remove();
       slot = undefined;
     }
     if (!slot) {
-      const el = document.createElement(m.kind === "audio" ? "audio" : "video") as HTMLMediaElement;
+      const el = document.createElement(sound ? "audio" : "video") as HTMLMediaElement;
       el.crossOrigin = "anonymous";
       el.preload = "auto";
       if (el instanceof HTMLVideoElement) {
         el.playsInline = true;
-        el.muted = !m.hasAudio;
+        // Never `muted`, even without sound: WebKit stops decoding a muted video that is not on screen.
         el.width = 2;
         el.height = 2;
       }
-      el.src = m.previewUrl;
-      const s: Slot = { el, url: m.previewUrl, seeking: false };
+      el.src = url;
+      const s: Slot = { el, url, seeking: false };
       el.addEventListener("seeked", () => {
         s.seeking = false;
         this.dirty = true;
       });
       el.addEventListener("loadeddata", () => (this.dirty = true));
       this.host.appendChild(el);
-      this.slots.set(clip.id, s);
+      this.slots.set(key, s);
       slot = s;
     }
     return slot;
@@ -200,10 +207,22 @@ export class PreviewEngine {
         const active = t >= clip.start - lead && t < clipEnd(clip) + tail;
         const upcoming = !active && clip.start - lead > t && clip.start - lead - t < PRELOAD;
         if (!active && !upcoming) return;
-        const slot = this.slotFor(clip, m);
+        const quiet = !audible(p, track) || !!clip.freeze;
+        const gain = active && track.duck ? duckGain(p, media, track, t) : 1;
+        // With the noise taken out the sound comes from a file of its own, next to the silent picture.
+        const clean = clip.denoise ? m.clean?.[clip.denoise]?.url : undefined;
+        if (clean) {
+          const sound = this.slotFor(`${clip.id}~sound`, clean, true);
+          if (sound) {
+            live.add(`${clip.id}~sound`);
+            this.syncSlot(sound, clip, t, active, playing, m.duration, quiet ? 0 : gain);
+          }
+          if (clip.kind === "audio") return;
+        }
+        const slot = this.slotFor(clip.id, m.previewUrl, m.kind === "audio");
         if (!slot) return;
         live.add(clip.id);
-        this.syncSlot(slot, clip, t, active, playing, m.duration, !audible(p, track));
+        this.syncSlot(slot, clip, t, active, playing, m.duration, quiet || clean ? 0 : gain);
       });
     }
     for (const [id, slot] of this.slots) {
@@ -219,26 +238,26 @@ export class PreviewEngine {
     }
   }
 
-  private syncSlot(slot: Slot, clip: Clip, t: number, active: boolean, playing: boolean, mediaDuration: number, silent: boolean) {
+  private syncSlot(slot: Slot, clip: Clip, t: number, active: boolean, playing: boolean, mediaDuration: number, gain: number) {
     const el = slot.el;
-    const raw = active ? clip.inPoint + (t - clip.start) * clip.speed : clip.inPoint;
+    const raw = active ? sourceAt(clip, t - clip.start) : clip.inPoint;
+    const speed = speedAt(clip, t - clip.start);
     // Inside a transition handle there may be no footage left: hold the first or last frame, like the export.
     const last = Math.max(0, mediaDuration - 0.04);
     const target = Math.max(0, Math.min(last, raw));
-    const holding = target !== raw;
+    const holding = target !== raw || !!clip.freeze;
     // The handles are picture only; the sound still cuts where the clip does.
     const inside = t >= clip.start && t < clipEnd(clip);
-    const muted = silent || !inside;
     if (el.readyState === 0) return;
 
     if (playing && active && !holding) {
-      const rate = Math.min(16, Math.max(0.0625, clip.speed * this.rate));
+      const rate = Math.min(16, Math.max(0.0625, speed * this.rate));
       if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate;
-      this.setVolume(slot, muted ? 0 : clip.volume * fadeAt(clip, t));
+      this.setVolume(slot, inside ? clip.volume * fadeAt(clip, t) * gain : 0);
       if (el.paused) {
         el.currentTime = target;
         void el.play().catch(() => {});
-      } else if (Math.abs(el.currentTime - target) > DRIFT * Math.max(1, clip.speed * this.rate)) {
+      } else if (Math.abs(el.currentTime - target) > DRIFT * Math.max(1, speed * this.rate)) {
         el.currentTime = target;
       }
     } else {
@@ -274,6 +293,17 @@ export class PreviewEngine {
     ctx.fillStyle = p.background;
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingQuality = "high";
+    ctx.globalCompositeOperation = "source-over";
+
+    // While cropping, only the whole picture of that clip is shown, flat and centred.
+    const { cropping } = useStore.getState();
+    const bare = cropping ? p.tracks.flatMap((x) => x.clips).find((c) => c.id === cropping) : undefined;
+    if (bare) {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, W, H);
+      this.drawClip({ ...bare, crop: undefined, x: 0, y: 0, scale: 1, rotation: 0, flipH: false }, media, W, H, t - bare.start);
+      return;
+    }
 
     // Bottom-most visual track draws first.
     for (let i = p.tracks.length - 1; i >= 0; i--) {
@@ -311,6 +341,7 @@ export class PreviewEngine {
         ctx.globalAlpha = alpha;
         if (alpha <= 0) return;
         ctx.save();
+        if (clip.blend && clip.blend !== "normal") ctx.globalCompositeOperation = clip.blend;
         if (clipRect) {
           ctx.beginPath();
           ctx.rect(...clipRect);
@@ -341,14 +372,19 @@ export class PreviewEngine {
       drawText(ctx, clip, W, H, stateAt(clip, Math.max(0, Math.min(local, clip.duration))));
       return;
     }
+    if (clip.kind === "shape") return drawShape(ctx, clip, W, H);
+    if (clip.kind === "blur") return drawRegion(ctx, clip, W, H, this.gpu);
     const m = clip.mediaId ? media[clip.mediaId] : undefined;
     if (!m) return;
+    const { luts, picking } = useStore.getState();
+    // While a color is being picked for the green screen, the screen has to be there to click on.
+    const fx = { look: lookOf(picking === clip.id ? { ...clip, key: undefined } : clip, luts), gpu: this.gpu };
     if (clip.kind === "image") {
       const img = this.image(m);
-      if (img) drawMedia(ctx, clip, img, img.naturalWidth, img.naturalHeight, W, H);
+      if (img) drawMedia(ctx, clip, img, img.naturalWidth, img.naturalHeight, W, H, fx);
     } else {
       const el = this.slots.get(clip.id)?.el as HTMLVideoElement | undefined;
-      if (el && el.readyState >= 2 && el.videoWidth) drawMedia(ctx, clip, el, el.videoWidth, el.videoHeight, W, H);
+      if (el && el.readyState >= 2 && el.videoWidth) drawMedia(ctx, clip, el, el.videoWidth, el.videoHeight, W, H, fx);
     }
   }
 }

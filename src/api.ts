@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Media, MediaPatch, PlaybackCaps } from "./types";
+import type { DenoiseLevel, Media, MediaPatch, PlaybackCaps } from "./types";
 
 export interface FfmpegStatus {
   found: boolean;
@@ -26,6 +26,23 @@ export interface ExportProgress {
   progress: number;
   speed: number;
   etaSeconds?: number | null;
+}
+
+export interface Backup {
+  /** When this version was saved, in milliseconds. */
+  saved: number;
+  duration: number;
+  clips: number;
+}
+
+export interface LutFile {
+  id: string;
+  name: string;
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes: string;
 }
 
 export type CaptionModelId = "tiny" | "base" | "small";
@@ -105,6 +122,22 @@ const desktopApi = {
   downloadCaptionModel: (model: CaptionModelId) => invoke<void>("download_caption_model", { model }),
   transcribeCaptions: (request: TranscribeRequest) => invoke<CaptionLine[]>("transcribe_captions", { request }),
   cancelCaptions: () => invoke<void>("cancel_captions"),
+  listBackups: (path: string) => invoke<Backup[]>("list_backups", { path }),
+  restoreBackup: (path: string, saved: number) => invoke<void>("restore_backup", { path, saved }),
+  reverseClip: (path: string, start: number, duration: number) => invoke<string>("reverse_clip", { path, start, duration }),
+  cancelReverse: () => invoke<void>("cancel_reverse"),
+  denoiseAudio: (path: string, level: DenoiseLevel) => invoke<{ path: string; url: string }>("denoise_audio", { path, level, caps: playbackCaps() }),
+  measureLoudness: (path: string, start: number, duration: number) => invoke<{ lufs: number; peak: number }>("measure_loudness", { path, start, duration }),
+  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
+  writeSubtitles: (path: string, contents: string) => invoke<void>("write_subtitles", { path, contents }),
+  listLuts: () => invoke<LutFile[]>("list_luts"),
+  addLut: (path: string) => invoke<LutFile>("add_lut", { path }),
+  readLut: (id: string) => invoke<string>("read_lut", { id }),
+  startRecording: () => invoke<void>("start_recording"),
+  stopRecording: () => invoke<string>("stop_recording"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  openDownloadPage: () => invoke<void>("open_download_page"),
 };
 
 /**
@@ -197,6 +230,22 @@ function browserApi(): typeof desktopApi {
     downloadCaptionModel: needsDesktop,
     transcribeCaptions: needsDesktop,
     cancelCaptions: async () => {},
+    listBackups: async () => [],
+    restoreBackup: needsDesktop,
+    reverseClip: needsDesktop,
+    cancelReverse: async () => {},
+    denoiseAudio: needsDesktop,
+    measureLoudness: needsDesktop,
+    readTextFile: needsDesktop,
+    writeSubtitles: needsDesktop,
+    listLuts: async () => [],
+    addLut: needsDesktop,
+    readLut: needsDesktop,
+    startRecording: needsDesktop,
+    stopRecording: needsDesktop,
+    checkUpdate: async () => null,
+    installUpdate: needsDesktop,
+    openDownloadPage: needsDesktop,
   };
 }
 
@@ -216,6 +265,12 @@ export function onCaptionProgress(cb: (p: CaptionProgress) => void): Promise<Unl
   if (!isDesktop()) return Promise.resolve(() => {});
   return listen<CaptionProgress>("caption-progress", (e) => cb(e.payload));
 }
+
+const onNumber = (event: string) => (cb: (v: number) => void): Promise<UnlistenFn> => (isDesktop() ? listen<number>(event, (e) => cb(e.payload)) : Promise.resolve(() => {}));
+
+export const onReverseProgress = onNumber("reverse-progress");
+export const onRecordLevel = onNumber("record-level");
+export const onUpdateProgress = onNumber("update-progress");
 
 export const MEDIA_EXTENSIONS = [
   "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "ogv", "mxf", "vob", "f4v", "dv", "y4m", "gif",

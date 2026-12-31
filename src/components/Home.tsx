@@ -5,14 +5,26 @@ import { createProject, openProjectFile, openProjectPath } from "../lib/actions"
 import { formatDuration } from "../lib/time";
 import { Logo } from "./Brand";
 import { confirmAction } from "./ConfirmDialog";
-import { IconDuplicate, IconFolder, IconHelp, IconImport, IconTrash } from "./Icons";
+import { installUpdate } from "../lib/effects";
+import { IconDuplicate, IconFolder, IconHelp, IconHistory, IconImport, IconTrash } from "./Icons";
 import { TitleBar } from "./TitleBar";
 
 export function HomeBar() {
+  const version = useStore((s) => s.newVersion);
+  const busy = useStore((s) => !!s.job);
+  const update = async () => {
+    const notes = version!.notes.replace(/[#*]/g, "").trim();
+    if (await confirmAction({ title: `Update to RexCut ${version!.version}?`, body: notes ? (notes.length > 420 ? `${notes.slice(0, 420)}…` : notes) : "RexCut downloads the new version and restarts.", confirm: "Update and restart", cancel: "Later", safe: true })) await installUpdate();
+  };
   return (
     <TitleBar>
       <Logo />
       <div className="home-actions">
+        {version && (
+          <button className="btn primary" onClick={() => void update()} disabled={busy}>
+            Update to {version.version}
+          </button>
+        )}
         <button className="icon-btn" onClick={() => useStore.getState().set({ helpOpen: true })} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
           <IconHelp />
         </button>
@@ -68,6 +80,8 @@ export function Home() {
   useEffect(() => {
     refresh();
     api.projectsFolder().then(setFolder, () => {});
+    window.addEventListener("rexcut:projects-changed", refresh);
+    return () => window.removeEventListener("rexcut:projects-changed", refresh);
   }, [refresh]);
 
   const shown = useMemo(() => {
@@ -87,7 +101,7 @@ export function Home() {
   };
 
   const remove = async (p: ProjectSummary) => {
-    const ok = await confirmAction({ title: `Delete “${p.name}”?`, body: "The project file is removed for good. Your videos, photos and music stay where they are.", confirm: "Delete project", cancel: "Keep it" });
+    const ok = await confirmAction({ title: `Delete “${p.name}”?`, body: "The project and its earlier versions are removed for good. Your videos, photos and music stay where they are.", confirm: "Delete project", cancel: "Keep it" });
     if (!ok) return;
     try {
       await api.deleteProject(p.path);
@@ -189,6 +203,9 @@ export function Home() {
                     <span className="project-meta">Edited {ago(p.modified)}</span>
                   </button>
                   <div className="project-actions">
+                    <button className="icon-btn small solid" onClick={() => useStore.getState().set({ versionsOf: { path: p.path, name: p.name } })} aria-label={`Earlier versions of ${p.name}`} title="Earlier versions">
+                      <IconHistory />
+                    </button>
                     <button className="icon-btn small solid" onClick={() => duplicate(p)} aria-label={`Duplicate ${p.name}`} title="Duplicate">
                       <IconDuplicate />
                     </button>

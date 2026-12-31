@@ -361,3 +361,51 @@ export const IconChevronUp = () => (
     <path d="M4 10l4-4 4 4" />
   </Svg>
 );
+
+export const IconCrop = () => (
+  <Svg>
+    <path d="M4.5 1.5v10h10M1.5 4.5h10v10" />
+  </Svg>
+);
+export const IconPicker = () => (
+  <Svg>
+    <path d="m9 4 3 3M10.2 5.8 4.5 11.5 2.5 13.5l2-2zM10 3l1.2-1.2a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L13 6z" />
+  </Svg>
+);
+export const IconReverse = () => (
+  <Svg>
+    <path d="M8 3.5v9L1.5 8zM14.5 3.5v9L8 8z" />
+  </Svg>
+);
+export const IconSnow = () => (
+  <Svg>
+    <path d="M8 1.5v13M2.4 4.8l11.2 6.4M13.6 4.8 2.4 11.2M6.5 2.5 8 4l1.5-1.5M6.5 13.5 8 12l1.5 1.5" />
+  </Svg>
+);
+export const IconMic = () => (
+  <Svg>
+    <path d="M5.8 4a2.2 2.2 0 0 1 4.4 0v3.8a2.2 2.2 0 0 1-4.4 0zM3.2 7.5a4.8 4.8 0 0 0 9.6 0M8 12.3v2.2" />
+  </Svg>
+);
+export const IconStop = () => (
+  <Svg>
+    <path d="M4 4h8v8H4z" fill="currentColor" stroke="none" />
+  </Svg>
+);
+export const IconElements = () => (
+  <Svg>
+    <path d="M2 9h5v5H2zM8 1.8 11.4 7H4.6z" />
+    <circle cx="11.6" cy="11.5" r="2.6" />
+  </Svg>
+);
+export const IconDuck = () => (
+  <Svg>
+    <path d="M1.5 5.5h3.2c1.8 0 1.6 5 3.3 5s1.5-5 3.3-5h3.2" />
+    <path d="M8 2v4.5M6.3 5 8 6.6 9.7 5" />
+  </Svg>
+);
+export const IconHistory = () => (
+  <Svg>
+    <path d="M2.2 8a5.8 5.8 0 1 0 1.9-4.3L2 5.6M2 2.2v3.4h3.4M8 5v3.3l2.3 1.4" />
+  </Svg>
+);

@@ -30,8 +30,8 @@ import {
   IconTrimStart,
   IconUnlink,
   IconUnlock,
-  IconVolume,
-} from "./Icons";
+  IconVolume, IconDuck, IconReverse, IconSnow } from "./Icons";
+import { reverseClip } from "../lib/effects";
 
 interface Item {
   label: string;
@@ -94,7 +94,7 @@ export function ContextMenu() {
   const at = menu.t ?? s.time;
   const track = menu.trackId ? s.project.tracks.find((t) => t.id === menu.trackId) : undefined;
   const marker = menu.markerId ? s.project.markers?.find((m) => m.id === menu.markerId) : undefined;
-  const canDetach = single?.kind === "video" && !!media?.hasAudio && single.volume > 0;
+  const canDetach = single?.kind === "video" && !single.freeze && !!media?.hasAudio && single.volume > 0;
   const linked = selection.some((id) => findClip(s.project, id)?.clip.linkId);
   const rangeItems: (Item | "sep")[] = [
     { label: "Set in point here", keys: "I", icon: <IconRange />, run: () => s.markRange("start", at) },
@@ -108,6 +108,12 @@ export function ContextMenu() {
     const speeds = [0.25, 0.5, 1, 1.5, 2, 4];
     items = [
       { label: "Split at playhead", keys: "S", icon: <IconSplit />, run: s.splitAtPlayhead, disabled: !has },
+      ...(single?.kind === "video" && !single.freeze
+        ? ([
+            { label: "Freeze frame at playhead", keys: "F", icon: <IconSnow />, run: s.freezeFrame },
+            { label: single.reversed ? "Play forwards again" : "Reverse", keys: "", icon: <IconReverse />, run: () => void reverseClip(single.id), disabled: !!s.job },
+          ] as Item[])
+        : []),
       { label: "Trim start to playhead", keys: "Q", icon: <IconTrimStart />, run: () => s.trimToPlayhead("start"), disabled: !has },
       { label: "Trim end to playhead", keys: "W", icon: <IconTrimEnd />, run: () => s.trimToPlayhead("end"), disabled: !has },
       "sep",
@@ -126,7 +132,7 @@ export function ContextMenu() {
           tip: v === 1 ? "Normal speed" : v < 1 ? `Slow motion, ${v}×` : `Fast, ${v}×`,
           on: !!single && Math.abs(single.speed - v) < 1e-3,
           run: () => s.setSpeed(selection, v),
-          disabled: !selection.some((id) => findClip(s.project, id)?.clip.kind !== "text"),
+          disabled: !selection.some((id) => ["video", "audio"].includes(findClip(s.project, id)?.clip.kind ?? "")),
         })),
       },
       {
@@ -163,7 +169,7 @@ export function ContextMenu() {
       { label: "Rename", keys: "Dbl-click", icon: <IconText />, run: () => s.set({ renaming: { kind: "track", id: track.id } }) },
       { label: track.locked ? "Unlock" : "Lock", keys: "", icon: track.locked ? <IconUnlock /> : <IconLock />, run: () => s.patchTrack(track.id, { locked: !track.locked }) },
       ...(track.kind !== "text" ? [{ label: track.muted ? "Unmute" : "Mute", keys: "", icon: track.muted ? <IconVolume /> : <IconMute />, run: () => s.patchTrack(track.id, { muted: !track.muted }) } as Item] : []),
-      ...(track.kind === "audio" ? [{ label: track.solo ? "Stop solo" : "Solo", keys: "", icon: <IconHeadphones />, run: () => s.patchTrack(track.id, { solo: !track.solo }) } as Item] : []),
+      ...(track.kind === "audio" ? [{ label: track.solo ? "Stop solo" : "Solo", keys: "", icon: <IconHeadphones />, run: () => s.patchTrack(track.id, { solo: !track.solo }) } as Item, { label: track.duck ? "Stop lowering under other sound" : "Lower under other sound", keys: "", icon: <IconDuck />, run: () => s.patchTrack(track.id, { duck: track.duck ? undefined : true }) } as Item] : []),
       ...(track.kind !== "audio" ? [{ label: track.hidden ? "Show" : "Hide", keys: "", icon: track.hidden ? <IconEye /> : <IconEyeOff />, run: () => s.patchTrack(track.id, { hidden: !track.hidden }) } as Item] : []),
       "sep",
       { label: "Move up", keys: "", icon: <IconChevronUp />, run: () => s.moveTrack(track.id, idx - 1), disabled: idx === 0 },

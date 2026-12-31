@@ -5,6 +5,7 @@ import { api, onExportProgress, type ExportProgress } from "../api";
 import { CODECS, buildExportRequest, type Codec, type Quality } from "../engine/export";
 import { projectDuration } from "../lib/timeline";
 import { cropProject } from "../lib/edit";
+import { effectsReady } from "../lib/effects";
 import { formatDuration } from "../lib/time";
 import { Toggle } from "./Controls";
 import { IconCheck, IconClose, IconFolder } from "./Icons";
@@ -79,7 +80,10 @@ function ExportDialogInner() {
     setPhase({ kind: "running", p: { progress: 0, speed: 0 } });
     started.current = performance.now();
     try {
-      const req = await buildExportRequest(useRange ? cropProject(project, range!.start, range!.end) : project, media, { output, width: w, height: h, fps, codec, quality, hardware: hardware && hwPossible, audioBitrate: 192 });
+      // Cleaned sound and LUTs may still be on their way after opening a project.
+      await effectsReady();
+      const { media, luts } = useStore.getState();
+      const req = await buildExportRequest(useRange ? cropProject(project, range!.start, range!.end) : project, media, luts, { output, width: w, height: h, fps, codec, quality, hardware: hardware && hwPossible, audioBitrate: 192 });
       await api.exportVideo(req);
       setPhase({ kind: "done", path: output, seconds: (performance.now() - started.current) / 1000 });
     } catch (e) {

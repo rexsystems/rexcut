@@ -8,6 +8,8 @@ export interface Question {
   /** Names the action itself, such as "Delete project". */
   confirm: string;
   cancel: string;
+  /** Nothing is lost by saying yes, so the button is not red. */
+  safe?: boolean;
 }
 
 /** Asks before something that cannot be undone. Resolves to false when it is dismissed. */
@@ -49,7 +51,7 @@ export function ConfirmDialog() {
         <button className="btn ghost" onClick={() => answer(false)}>
           {q.cancel}
         </button>
-        <button className="btn danger-solid" onClick={() => answer(true)}>
+        <button className={q.safe ? "btn primary" : "btn danger-solid"} onClick={() => answer(true)}>
           {q.confirm}
         </button>
       </footer>

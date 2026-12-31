@@ -1,8 +1,9 @@
 import { create } from "zustand";
-import type { FfmpegStatus } from "./api";
+import type { FfmpegStatus, LutFile, UpdateInfo } from "./api";
 import type { Question } from "./components/ConfirmDialog";
-import type { Clip, Media, MediaPatch, Project, TextStyle, Track, TrackKind, Transition } from "./types";
+import type { BlurRegion, Clip, Media, MediaPatch, Project, ShapeStyle, TextStyle, Track, TrackKind, Transition } from "./types";
 import {
+  IMAGE_DEFAULT,
   DEFAULT_TEXT,
   MIN_CLIP,
   TEXT_DEFAULT,
@@ -21,6 +22,8 @@ import {
 import { clamp, uid } from "./lib/time";
 import { shiftKeys } from "./lib/keyframes";
 import * as edit from "./lib/edit";
+import type { UserLut } from "./lib/look";
+import { setEnd, sliceSource } from "./lib/retime";
 
 export interface ClipboardItem {
   clip: Clip;
@@ -161,6 +164,21 @@ interface State {
   maximized: boolean;
   /** A yes-or-no question waiting for its answer. */
   question: (Question & { resolve: (yes: boolean) => void }) | null;
+  /** LUTs that are loaded, by id. */
+  luts: Record<string, UserLut>;
+  /** LUTs in the user's library. */
+  lutFiles: LutFile[];
+  /** Clip whose crop is being set on the picture. */
+  cropping: string | null;
+  /** Clip whose green screen color is being picked from the picture. */
+  picking: string | null;
+  /** A voice-over in progress; `since` is 0 until the microphone runs. */
+  recording: { from: number; since: number; level: number } | null;
+  /** Long work the user waits for, shown with its progress. */
+  job: { label: string; progress: number; cancel?: () => void } | null;
+  newVersion: UpdateInfo | null;
+  /** Project whose earlier versions are listed. */
+  versionsOf: { path: string; name: string } | null;
 }
 
 interface Actions {
@@ -179,6 +197,13 @@ interface Actions {
   removeMedia: (id: string) => void;
   addMediaToTimeline: (mediaId: string, at?: { trackId?: string; start?: number; newTrack?: boolean }) => void;
   addText: (style?: Partial<TextStyle>) => void;
+  addShape: (style: ShapeStyle) => void;
+  /** Adds an area that hides what is under it. */
+  addBlur: (mode: BlurRegion["mode"]) => void;
+  /** Holds the frame under the playhead for a moment. */
+  freezeFrame: () => void;
+  /** Makes the speed change inside the clips, or steady again with null. The average speed stays. */
+  setRamp: (ids: string[], ramp: number[] | null) => void;
   splitAtPlayhead: () => void;
   /** Cuts away the part of the clip before ("start") or after ("end") the playhead. */
   trimToPlayhead: (side: "start" | "end") => void;
@@ -239,7 +264,7 @@ interface Actions {
   addTrack: (kind: TrackKind, at?: number) => void;
   deleteTrack: (id: string) => void;
   moveTrack: (id: string, to: number) => void;
-  patchTrack: (id: string, patch: Partial<Pick<Track, "name" | "locked" | "solo" | "muted" | "hidden" | "height">>, history?: boolean) => void;
+  patchTrack: (id: string, patch: Partial<Pick<Track, "name" | "locked" | "solo" | "muted" | "hidden" | "height" | "duck">>, history?: boolean) => void;
   /** Places library items one after another from a time on a track (drops from the library or the computer). */
   placeMedia: (ids: string[], at: { trackId?: string | null; start: number }) => void;
   setTime: (t: number) => void;
@@ -301,7 +326,21 @@ function normalize(p: Project, keepTracks = false) {
 /** Cached thumbnails and waveforms can arrive before the file they belong to; they wait here for it. */
 const early = new Map<string, MediaPatch>();
 
-export const useStore = create<Store>((set, get) => ({
+export const useStore = create<Store>((set, get) => {
+  /** Puts a clip above the picture at its time, on an overlay track that has room for it. */
+  const addOverlay = (clip: Clip) => {
+    get().update((p) => {
+      let track = p.tracks.find((t) => t.kind === "visual" && !t.main && !t.locked);
+      // Only the top overlay will do: on a lower one it could end up behind another clip.
+      if (!track || collides(track, clip.start, clip.duration)) {
+        track = newTrack("visual");
+        insertTrack(p, track);
+      }
+      track.clips.push(clip);
+    });
+    set({ selection: [clip.id] });
+  };
+  return {
   project: newProject(),
   media: {},
   mediaOrder: [],
@@ -339,6 +378,14 @@ export const useStore = create<Store>((set, get) => ({
   renaming: null,
   maximized: false,
   question: null,
+  luts: {},
+  lutFiles: [],
+  cropping: null,
+  picking: null,
+  recording: null,
+  job: null,
+  newVersion: null,
+  versionsOf: null,
 
   update(recipe, opts) {
     const s = get();
@@ -483,6 +530,39 @@ export const useStore = create<Store>((set, get) => ({
     set({ selection: [clip.id] });
   },
 
+  addShape(style) {
+    addOverlay({ ...baseClip("shape", get().time, IMAGE_DEFAULT), shape: { ...style } });
+  },
+
+  addBlur(mode) {
+    addOverlay({ ...baseClip("blur", get().time, IMAGE_DEFAULT), region: { mode, w: 0.25, h: 0.25, amount: 0.5 } });
+  },
+
+  freezeFrame() {
+    const s = get();
+    const over = (c: Clip) => c.kind === "video" && !c.freeze && s.time >= c.start && s.time <= c.start + c.duration;
+    const picked = s.selection.map((id) => findClip(s.project, id)?.clip).find((c) => c && over(c));
+    const clip = picked ?? s.project.tracks.find((t) => t.main)?.clips.find(over);
+    if (!clip) return get().toast("info", "Move the playhead over a video clip to freeze a frame.");
+    let id: string | null = null;
+    get().update((p) => {
+      id = edit.freezeFrame(p, clip.id, s.time, p.fps, s.media);
+    });
+    if (id) set({ selection: [id] });
+  },
+
+  setRamp(ids, ramp) {
+    const chosen = new Set(ids);
+    get().update((p) => {
+      for (const t of p.tracks)
+        for (const c of t.clips) {
+          if (!chosen.has(c.id) || c.freeze || (c.kind !== "video" && c.kind !== "audio")) continue;
+          if (ramp) c.ramp = [...ramp];
+          else delete c.ramp;
+        }
+    });
+  },
+
   splitAtPlayhead() {
     const s = get();
     const t = s.time;
@@ -529,12 +609,12 @@ export const useStore = create<Store>((set, get) => ({
         const c = f.clip;
         const offset = t - c.start;
         if (side === "end") {
-          c.duration = offset;
+          setEnd(c, offset);
           c.fadeOut = Math.min(c.fadeOut, offset);
         } else {
+          sliceSource(c, offset, c.duration);
           c.start = t;
           c.duration -= offset;
-          c.inPoint += offset * c.speed;
           c.fadeIn = Math.min(c.fadeIn, c.duration);
           shiftKeys(c, -offset);
         }
@@ -593,7 +673,7 @@ export const useStore = create<Store>((set, get) => ({
     const s = get();
     const f = findClip(s.project, id);
     const m = f?.clip.mediaId ? s.media[f.clip.mediaId] : undefined;
-    if (!f || f.clip.kind !== "video" || !m?.hasAudio) {
+    if (!f || f.clip.kind !== "video" || f.clip.freeze || !m?.hasAudio) {
       get().toast("info", "Only video clips with sound can have their audio detached.");
       return;
     }
@@ -605,6 +685,8 @@ export const useStore = create<Store>((set, get) => ({
         mediaId: v.mediaId,
         inPoint: v.inPoint,
         speed: v.speed,
+        ...(v.ramp ? { ramp: [...v.ramp] } : {}),
+        ...(v.denoise ? { denoise: v.denoise } : {}),
         volume: v.volume || 1,
         fadeIn: v.fadeIn,
         fadeOut: v.fadeOut,
@@ -633,7 +715,7 @@ export const useStore = create<Store>((set, get) => ({
     get().update((p) => {
       const g = findClip(p, id);
       if (!g) return;
-      g.clip.duration = d;
+      setEnd(g.clip, d);
       g.clip.fadeIn = Math.min(g.clip.fadeIn, d);
       g.clip.fadeOut = Math.min(g.clip.fadeOut, d);
       if (!g.track.main && collides(g.track, g.clip.start, d, id)) resolveOverlaps(g.track, id);
@@ -1074,7 +1156,8 @@ export const useStore = create<Store>((set, get) => ({
   set(partial) {
     set(partial);
   },
-}));
+  };
+});
 
 export const selectedClip = (s: Store): Clip | null => {
   if (s.selection.length !== 1) return null;

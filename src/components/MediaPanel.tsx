@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { isDesktop } from "../api";
 import { useStore } from "../store";
 import { MEDIA_MIME, setMediaDrag } from "../lib/dnd";
 import { pickAndImport, relinkMedia } from "../lib/actions";
@@ -7,15 +8,18 @@ import { FILTERS, activeFilter, cssFilter } from "../lib/filters";
 import { TRANSITION_DEFAULT, TRANSITIONS, findClip } from "../lib/timeline";
 import type { Media, TextStyle, TransitionKind } from "../types";
 import { FONT_STACKS } from "../engine/draw";
+import { startRecording } from "../lib/effects";
 import { CaptionsPanel } from "./CaptionsPanel";
-import { IconCaptions, IconFilm, IconFilter, IconImage, IconImport, IconMusic, IconPlus, IconText, IconTransition, IconTrash } from "./Icons";
+import { ElementsPanel } from "./ElementsPanel";
+import { IconCaptions, IconElements, IconFilm, IconFilter, IconImage, IconImport, IconMic, IconMusic, IconPlus, IconText, IconTransition, IconTrash } from "./Icons";
 
-type Category = "media" | "audio" | "text" | "captions" | "transitions" | "filters";
+type Category = "media" | "audio" | "text" | "elements" | "captions" | "transitions" | "filters";
 
 const CATEGORIES: { id: Category; label: string; icon: ReactNode }[] = [
   { id: "media", label: "Media", icon: <IconFilm /> },
   { id: "audio", label: "Audio", icon: <IconMusic /> },
   { id: "text", label: "Text", icon: <IconText /> },
+  { id: "elements", label: "Elements", icon: <IconElements /> },
   { id: "captions", label: "Captions", icon: <IconCaptions /> },
   { id: "transitions", label: "Transitions", icon: <IconTransition /> },
   { id: "filters", label: "Filters", icon: <IconFilter /> },
@@ -65,6 +69,7 @@ export function MediaPanel() {
         {cat === "media" && <MediaBin />}
         {cat === "audio" && <AudioBin />}
         {cat === "text" && <TextPresets />}
+        {cat === "elements" && <ElementsPanel />}
         {cat === "captions" && <CaptionsPanel />}
         {cat === "transitions" && <Transitions />}
         {cat === "filters" && <Filters />}
@@ -235,6 +240,7 @@ function AudioBin() {
     <div className="lib-scroll">
       <PanelHead title="Audio" />
       <ImportButton label="Import music or sound" />
+      <VoiceButton />
       {list.length === 0 && importing === 0 ? (
         <div className="empty">
           <p>No audio yet.</p>
@@ -248,6 +254,15 @@ function AudioBin() {
         </ul>
       )}
     </div>
+  );
+}
+
+function VoiceButton() {
+  const busy = useStore((s) => !!s.recording);
+  return (
+    <button className="btn voice-btn" onClick={() => void startRecording()} disabled={busy || !isDesktop()} title="Records your microphone while the timeline plays from the playhead. Wear headphones, so the video is not recorded too.">
+      <IconMic /> Record a voice-over
+    </button>
   );
 }
 

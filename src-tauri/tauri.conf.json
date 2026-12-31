@@ -37,5 +37,16 @@
     "macOS": {
       "minimumSystemVersion": "10.15"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBMDA0NDYzMEY3OThBNUMKUldSY2lua1BZMFFBQ3E5K0JjM1l4UCtsRmYxT0M1aHByajZZYlNxS3NacFNQOUg3OHVIcWpHTXAK",
+      "endpoints": [
+        "https://github.com/rexsystems/rexcut/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

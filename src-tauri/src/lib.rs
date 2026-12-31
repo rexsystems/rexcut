@@ -11,7 +11,10 @@ mod export;
 mod ffmpeg;
 mod media;
 mod projects;
+mod record;
 mod server;
+mod tools;
+mod update;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +35,8 @@ struct AppState {
     hardware: OnceCell<HardwareSupport>,
     export_cancel: Mutex<Option<Arc<AtomicBool>>>,
     captions_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    reverse_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    recorder: Mutex<Option<record::Recorder>>,
 }
 
 impl AppState {
@@ -197,6 +202,127 @@ fn duplicate_project(path: String) -> Result<String, String> {
     projects::duplicate(&path).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_backups(path: String) -> Vec<projects::Backup> {
+    projects::list_backups(&path)
+}
+
+#[tauri::command]
+fn restore_backup(path: String, saved: u64) -> Result<(), String> {
+    projects::restore_backup(&path, saved).map_err(|e| e.to_string())
+}
+
+/// Makes a backwards copy of part of a video and returns where it is.
+#[tauri::command]
+async fn reverse_clip(app: tauri::AppHandle, state: State<'_, AppState>, path: String, start: f64, duration: f64) -> Result<String, String> {
+    let ff = state.ffmpeg().await?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = state.reverse_cancel.lock();
+        if slot.is_some() {
+            return Err("another clip is being reversed".into());
+        }
+        *slot = Some(cancel.clone());
+    }
+    let res = tools::reverse(ff, path.into(), start, duration, cancel, |p| {
+        let _ = app.emit("reverse-progress", p);
+    })
+    .await;
+    *state.reverse_cancel.lock() = None;
+    res.map(|p| p.to_string_lossy().into()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_reverse(state: State<'_, AppState>) {
+    if let Some(c) = state.reverse_cancel.lock().as_ref() {
+        c.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(serde::Serialize)]
+struct CleanAudio {
+    path: String,
+    url: String,
+}
+
+/// The file's sound with the noise taken out; made the first time and remembered.
+#[tauri::command]
+async fn denoise_audio(state: State<'_, AppState>, path: String, level: tools::Denoise, caps: PlaybackCaps) -> Result<CleanAudio, String> {
+    let ff = state.ffmpeg().await?;
+    let _permit = state.jobs.acquire().await;
+    let out = tools::denoise(&ff, path.as_ref(), level, caps.aac).await.map_err(|e| e.to_string())?;
+    Ok(CleanAudio { url: state.server.register(&out), path: out.to_string_lossy().into() })
+}
+
+#[tauri::command]
+async fn measure_loudness(state: State<'_, AppState>, path: String, start: f64, duration: f64) -> Result<tools::Loudness, String> {
+    let ff = state.ffmpeg().await?;
+    tools::loudness(&ff, path.as_ref(), start, duration).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    tools::read_text(path.as_ref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_subtitles(path: String, contents: String) -> Result<(), String> {
+    tools::write_subtitles(path.as_ref(), &contents).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_luts() -> Vec<tools::LutFile> {
+    tools::list_luts()
+}
+
+#[tauri::command]
+fn add_lut(path: String) -> Result<tools::LutFile, String> {
+    tools::add_lut(path.as_ref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_lut(id: String) -> Result<String, String> {
+    tools::read_lut(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn start_recording(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut slot = state.recorder.lock();
+    if slot.is_some() {
+        return Err("already recording".into());
+    }
+    let level = move |l: f64| {
+        let _ = app.emit("record-level", l);
+    };
+    *slot = Some(record::Recorder::start(&projects::projects_dir().join("Recordings"), level).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn stop_recording(state: State<'_, AppState>) -> Result<String, String> {
+    let r = state.recorder.lock().take().ok_or("nothing is being recorded")?;
+    r.stop().map(|p| p.to_string_lossy().into()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<Option<update::UpdateInfo>, String> {
+    update::check(&app).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    update::install(&app, |p| {
+        let _ = app.emit("update-progress", p);
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_download_page() -> Result<(), String> {
+    update::open_download_page().map_err(|e| e.to_string())
+}
+
 /// Shows a file in the system file manager (selected where the platform supports it).
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
@@ -238,6 +364,7 @@ pub fn cli_render(path: &str) -> anyhow::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let server = tauri::async_runtime::block_on(MediaServer::start())?;
             let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -249,6 +376,8 @@ pub fn run() {
                 hardware: OnceCell::new(),
                 export_cancel: Mutex::new(None),
                 captions_cancel: Mutex::new(None),
+                reverse_cancel: Mutex::new(None),
+                recorder: Mutex::new(None),
             });
             Ok(())
         })
@@ -269,7 +398,23 @@ pub fn run() {
             projects_folder,
             delete_project,
             duplicate_project,
-            reveal_path
+            reveal_path,
+            list_backups,
+            restore_backup,
+            reverse_clip,
+            cancel_reverse,
+            denoise_audio,
+            measure_loudness,
+            read_text_file,
+            write_subtitles,
+            list_luts,
+            add_lut,
+            read_lut,
+            start_recording,
+            stop_recording,
+            check_update,
+            install_update,
+            open_download_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running RexCut");

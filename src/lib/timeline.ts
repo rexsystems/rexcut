@@ -1,4 +1,5 @@
 import { splitKeys } from "./keyframes";
+import { sliceSource, sourceAt, speedAt } from "./retime";
 import type { Clip, ClipKind, Media, Project, TextStyle, Track, TrackKind, TransitionKind } from "../types";
 import { uid } from "./time";
 
@@ -119,27 +120,33 @@ export function collides(t: Track, start: number, dur: number, ignore?: string):
   return t.clips.some((c) => c.id !== ignore && start < clipEnd(c) - 1e-6 && start + dur > c.start + 1e-6);
 }
 
+/** Stills, titles and shapes have no footage to run out of, so they can be any length. */
+export const isEndless = (c: Clip) => c.kind === "image" || c.kind === "text" || c.kind === "shape" || c.kind === "blur" || !!c.freeze;
+
 /** Longest the clip may get given its source media length. */
 export function maxDuration(c: Clip, m?: Media): number {
-  if (c.kind === "image" || c.kind === "text" || !m) return 24 * 3600;
+  if (isEndless(c) || !m) return 24 * 3600;
+  if (c.ramp?.length) return Math.max(MIN_CLIP, c.duration + (m.duration - sourceAt(c, c.duration)) / speedAt(c, c.duration));
   return Math.max(MIN_CLIP, (m.duration - c.inPoint) / c.speed);
 }
 
 export function splitClip(c: Clip, at: number): [Clip, Clip] | null {
   const offset = at - c.start;
   if (offset < MIN_CLIP / 2 || c.duration - offset < MIN_CLIP / 2) return null;
-  const left: Clip = { ...c, duration: offset, fadeOut: 0 };
+  const left: Clip = { ...c, fadeOut: 0 };
   const right: Clip = {
     ...c,
     id: uid("c"),
     start: at,
-    duration: c.duration - offset,
-    inPoint: c.inPoint + offset * c.speed,
     fadeIn: 0,
-    text: c.text ? { ...c.text } : undefined,
+    ...(c.text ? { text: { ...c.text } } : {}),
     // The new cut between the halves starts plain.
     transition: undefined,
   };
+  sliceSource(left, 0, offset);
+  sliceSource(right, offset, c.duration);
+  left.duration = offset;
+  right.duration = c.duration - offset;
   // Movement carries on across the cut.
   if (c.keyframes) [left.keyframes, right.keyframes] = splitKeys(c, offset);
   // Caption words follow the cut: each half keeps the words spoken during it, and the words change to match.
@@ -171,7 +178,7 @@ export function fadeAt(c: Clip, t: number): number {
 }
 
 export function isVisual(c: Clip) {
-  return c.kind === "video" || c.kind === "image" || c.kind === "text";
+  return c.kind !== "audio";
 }
 
 /** Fit the source inside the canvas (letterbox), the same rule export uses. */

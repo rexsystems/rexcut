@@ -113,7 +113,7 @@ fn cache_root() -> PathBuf {
 }
 
 /// Stable per-file cache directory, invalidated when the file changes.
-fn cache_dir_for(path: &Path, meta: &std::fs::Metadata) -> PathBuf {
+pub(crate) fn cache_dir_for(path: &Path, meta: &std::fs::Metadata) -> PathBuf {
     let mtime = meta
         .modified()
         .ok()

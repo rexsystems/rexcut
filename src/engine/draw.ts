@@ -1,6 +1,9 @@
-import type { Clip, TextStyle } from "../types";
+import type { BlurRegion, Clip, Crop, TextStyle } from "../types";
 import { containSize } from "../lib/timeline";
+import type { Look } from "../lib/look";
 import type { TextState } from "../lib/textAnim";
+import type { Gpu, Source } from "./gpu";
+import { drawShape } from "./shapes";
 
 /** Shared by the preview and the exporter so text looks identical in both. */
 export const FONT_STACKS: Record<string, string> = {
@@ -54,6 +57,30 @@ function textMetrics(t: TextStyle, W: number, H: number) {
   return { px, lines, lineH, widths, w: Math.max(1, ...widths) + pad * 2 + t.stroke * unit(W, H) * 2, h: lines.length * lineH + pad * 2, pad };
 }
 
+export const NO_CROP: Crop = { l: 0, t: 0, r: 0, b: 0 };
+
+/** Size in px of what is left of a source after its crop. */
+export function croppedSize(crop: Crop | undefined, w: number, h: number): [number, number] {
+  const c = crop ?? NO_CROP;
+  return [Math.max(2, w * (1 - c.l - c.r)), Math.max(2, h * (1 - c.t - c.b))];
+}
+
+/**
+ * Where a blur area sits, in whole even px. It never leaves the canvas, because the exporter can only cut
+ * its picture from inside the frame.
+ */
+export function regionBox(c: Clip, r: BlurRegion, W: number, H: number): { x: number; y: number; w: number; h: number } {
+  const even = (v: number, max: number) => Math.min(max - (max % 2), Math.max(8, Math.round(v / 2) * 2));
+  const w = even(r.w * c.scale * W, W);
+  const h = even(r.h * c.scale * H, H);
+  const at = (centre: number, size: number, max: number) => Math.max(0, Math.min(max - size, centre - size / 2));
+  return { x: at(W / 2 + c.x * W, w, W), y: at(H / 2 + c.y * H, h, H), w, h };
+}
+
+/** Blur sigma in px, and pixelate block size in px, for a strength from 0 to 1. Shared with the exporter. */
+export const regionSigma = (amount: number, W: number, H: number) => (3 + amount * 45) * unit(W, H);
+export const regionBlock = (amount: number, W: number, H: number) => (8 + amount * 72) * unit(W, H);
+
 /** On-canvas box of a visual clip in canvas pixels; used for hit-testing and the selection frame. */
 export function clipBox(c: Clip, W: number, H: number, srcW: number, srcH: number): Box {
   let w: number, h: number;
@@ -61,8 +88,14 @@ export function clipBox(c: Clip, W: number, H: number, srcW: number, srcH: numbe
     const m = textMetrics(c.text, W, H);
     w = m.w;
     h = m.h;
+  } else if (c.kind === "shape" && c.shape) {
+    w = c.shape.w * unit(W, H);
+    h = c.shape.h * unit(W, H);
+  } else if (c.kind === "blur" && c.region) {
+    const b = regionBox(c, c.region, W, H);
+    return { cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h, rotation: 0 };
   } else {
-    [w, h] = containSize(srcW, srcH, W, H);
+    [w, h] = containSize(...croppedSize(c.crop, srcW, srcH), W, H);
   }
   return { cx: W / 2 + c.x * W, cy: H / 2 + c.y * H, w: w * c.scale, h: h * c.scale, rotation: c.rotation };
 }
@@ -134,24 +167,64 @@ export function drawText(ctx: CanvasRenderingContext2D, c: Clip, W: number, H: n
   ctx.restore();
 }
 
-export function drawMedia(ctx: CanvasRenderingContext2D, c: Clip, source: CanvasImageSource, srcW: number, srcH: number, W: number, H: number) {
-  const [w, h] = containSize(srcW, srcH, W, H);
+export function drawMedia(ctx: CanvasRenderingContext2D, c: Clip, source: Source, srcW: number, srcH: number, W: number, H: number, fx?: { look: Look | null; gpu: Gpu | null }) {
+  const crop = c.crop ?? NO_CROP;
+  const [cw, ch] = croppedSize(c.crop, srcW, srcH);
+  const [w, h] = containSize(cw, ch, W, H);
   ctx.save();
   ctx.translate(W / 2 + c.x * W, H / 2 + c.y * H);
   ctx.rotate((c.rotation * Math.PI) / 180);
   ctx.scale(c.scale * (c.flipH ? -1 : 1), c.scale);
-  const filters: string[] = [];
-  // FFmpeg's eq brightness is additive; a multiplicative CSS brightness is a close visual match for small values.
-  if (Math.abs(c.brightness) > 1e-3) filters.push(`brightness(${1 + c.brightness})`);
-  if (Math.abs(c.contrast - 1) > 1e-3) filters.push(`contrast(${c.contrast})`);
-  if (Math.abs(c.saturation - 1) > 1e-3) filters.push(`saturate(${c.saturation})`);
-  if (filters.length) ctx.filter = filters.join(" ");
-  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  if (fx?.look && fx.gpu && !fx.gpu.lost) {
+    // No more pixels than the source has or the canvas can show.
+    const k = Math.min(1, Math.max(0.05, (w * Math.max(1, c.scale)) / cw));
+    const out = fx.gpu.apply(source, fx.look, [crop.l, crop.t, 1 - crop.l - crop.r, 1 - crop.t - crop.b], Math.max(2, Math.round(cw * k)), Math.max(2, Math.round(ch * k)));
+    ctx.drawImage(out, -w / 2, -h / 2, w, h);
+  } else ctx.drawImage(source, crop.l * srcW, crop.t * srcH, cw, ch, -w / 2, -h / 2, w, h);
   ctx.restore();
 }
 
-/** Renders one text clip to a transparent full-frame PNG for export. Fades are applied by FFmpeg. */
-export async function textToPng(c: Clip, W: number, H: number, pad?: { width: number; height: number; scale: number } | null, state?: TextState | null): Promise<string> {
+let scratch: HTMLCanvasElement | null = null;
+
+/** Blurs or pixelates what is already on the canvas under the clip's area. */
+export function drawRegion(ctx: CanvasRenderingContext2D, c: Clip, W: number, H: number, gpu: Gpu | null) {
+  const r = c.region;
+  if (!r) return;
+  const b = regionBox(c, r, W, H);
+  scratch ??= document.createElement("canvas");
+  const sctx = scratch.getContext("2d")!;
+  const small = r.mode === "pixelate" || !gpu || gpu.lost;
+  const block = r.mode === "pixelate" ? regionBlock(r.amount, W, H) : regionSigma(r.amount, W, H) * 1.5;
+  scratch.width = small ? Math.max(1, Math.round(b.w / block)) : b.w;
+  scratch.height = small ? Math.max(1, Math.round(b.h / block)) : b.h;
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(ctx.canvas, b.x, b.y, b.w, b.h, 0, 0, scratch.width, scratch.height);
+  const out = small ? scratch : gpu.blur(scratch, regionSigma(r.amount, W, H));
+  ctx.save();
+  if (r.round) {
+    ctx.beginPath();
+    ctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
+    ctx.clip();
+  }
+  ctx.imageSmoothingEnabled = r.mode !== "pixelate";
+  ctx.drawImage(out, 0, 0, out.width, out.height, b.x, b.y, b.w, b.h);
+  ctx.restore();
+}
+
+/** White ellipse on nothing, the shape of a round blur area for the exporter. */
+export function ellipsePng(w: number, h: number): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  return canvas.toDataURL("image/png");
+}
+
+/** Renders one text or shape clip to a transparent full-frame PNG for export. Fades are applied by FFmpeg. */
+export async function clipToPng(c: Clip, W: number, H: number, pad?: { width: number; height: number; scale: number } | null, state?: TextState | null): Promise<string> {
   const canvas = document.createElement("canvas");
   canvas.width = pad?.width ?? W;
   canvas.height = pad?.height ?? H;
@@ -163,6 +236,7 @@ export async function textToPng(c: Clip, W: number, H: number, pad?: { width: nu
     ctx.scale(pad.scale, pad.scale);
     ctx.translate(-W / 2, -H / 2);
   }
-  drawText(ctx, c, W, H, state);
+  if (c.kind === "shape") drawShape(ctx, c, W, H);
+  else drawText(ctx, c, W, H, state);
   return canvas.toDataURL("image/png");
 }

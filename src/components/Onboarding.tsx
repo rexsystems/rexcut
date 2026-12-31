@@ -322,6 +322,7 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     items: [
       ["S or Ctrl+B", "Split at the playhead (Shift+S: every track)"],
       ["Q / W", "Trim start / end to the playhead"],
+      ["F", "Freeze the frame under the playhead"],
       ["Ctrl+C / X / V", "Copy, cut, paste at the playhead"],
       ["Ctrl+D", "Duplicate"],
       ["Delete", "Delete the selection"],

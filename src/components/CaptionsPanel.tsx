@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "../store";
 import { api, isDesktop, onCaptionProgress, type CaptionModel, type CaptionModelId, type CaptionProgress } from "../api";
 import { audioClips } from "../engine/export";
+import { exportSubtitles, importSubtitles } from "../lib/effects";
 import { projectDuration } from "../lib/timeline";
 import type { TextAnim, TextStyle } from "../types";
 import { Toggle } from "./Controls";
@@ -213,6 +214,20 @@ export function CaptionsPanel() {
           {audio.length === 0 && <p className="muted small">Add a video or audio clip with sound first.</p>}
           {captionCount > 0 && <p className="muted small">Making them again replaces the {captionCount} captions on the timeline.</p>}
         </>
+      )}
+
+      {phase.kind !== "working" && (
+        <section className="caption-edit">
+          <h3 className="lib-sub">Subtitle files</h3>
+          <div className="multi-actions caption-files">
+            <button className="btn small" onClick={() => void importSubtitles()} disabled={!isDesktop()} title="Add subtitles from an .srt or .vtt file">
+              Import .srt
+            </button>
+            <button className="btn small" onClick={() => void exportSubtitles()} disabled={!isDesktop()} title="Save the captions for YouTube and other players">
+              Export .srt
+            </button>
+          </div>
+        </section>
       )}
 
       {captionCount > 0 && phase.kind !== "working" && (

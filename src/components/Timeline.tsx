@@ -1,14 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TOOLS, useStore, type Tool } from "../store";
 import type { Clip, Marker, Media, Project, Track } from "../types";
-import { MIN_CLIP, TRANSITIONS, clipEnd, cutBefore, findClip, maxDuration, newTrack, packTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
+import { MIN_CLIP, TRANSITIONS, clipEnd, cutBefore, findClip, isEndless, maxDuration, newTrack, packTrack, projectDuration, resolveOverlaps, trackKindFor } from "../lib/timeline";
 import { clamp, formatTime, uid } from "../lib/time";
 import { keyTimes } from "../lib/keyframes";
 import * as edit from "../lib/edit";
+import { sourceAt } from "../lib/retime";
+import { clipName } from "./Inspector";
 import { MEDIA_MIME, mediaDrag } from "../lib/dnd";
 import { pickAndImport } from "../lib/actions";
 import {
+  IconDuck,
   IconEye,
+  IconSnow,
   IconEyeOff,
   IconFilm,
   IconFit,
@@ -500,6 +504,9 @@ function TimelineToolbar() {
         <button className="tool-btn icon-only" onClick={() => s.addMarker()} data-tip={"Add marker (M)\nMark a moment; Shift+M jumps to the next one"} aria-label="Add marker at playhead">
           <IconMarker />
         </button>
+        <button className="tool-btn icon-only" onClick={s.freezeFrame} data-tip={"Freeze frame (F)\nHold the frame under the playhead for 2 seconds"} aria-label="Freeze frame at playhead">
+          <IconSnow />
+        </button>
       </div>
       <span className="divider" aria-hidden="true" />
       <div className="tl-group" role="group" aria-label="Options">
@@ -942,6 +949,11 @@ function TrackHead({ track, project, h }: { track: Track; project: Project; h: n
             <IconHeadphones />
           </button>
         )}
+        {track.kind === "audio" && (
+          <button className={`icon-btn small${track.duck ? " on" : ""}`} aria-pressed={!!track.duck} onClick={() => s.patchTrack(track.id, { duck: track.duck ? undefined : true })} aria-label={track.duck ? "Stop lowering this track" : "Lower this track under other sound"} data-tip={track.duck ? "Stop lowering this track" : "Duck: lower this track while others are heard\nFor music under a voice"}>
+            <IconDuck />
+          </button>
+        )}
         {track.kind !== "audio" && (
           <button className={`icon-btn small${track.hidden ? " on" : ""}`} aria-pressed={track.hidden} onClick={() => s.patchTrack(track.id, { hidden: !track.hidden })} aria-label={track.hidden ? "Show track" : "Hide track"} data-tip={track.hidden ? "Show track" : "Hide this track in the preview and the export"}>
             {track.hidden ? <IconEyeOff /> : <IconEye />}
@@ -1141,9 +1153,9 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
     startMove(e, clip, track);
   };
 
-  const missing = media?.missing || (clip.kind !== "text" && !media);
-  const label = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing media");
-  const showWaveStrip = clip.kind === "video" && !!media?.waveform && clip.volume > 0 && ch >= 40;
+  const missing = media?.missing || (!!clip.mediaId && !media);
+  const label = clipName(clip, media) ?? "Missing media";
+  const showWaveStrip = clip.kind === "video" && !clip.freeze && !!media?.waveform && clip.volume > 0 && ch >= 40;
   const waveH = showWaveStrip ? Math.round(ch * 0.4) : 0;
   const prevTouch = index > 0 && Math.abs(clipEnd(track.clips[index - 1]) - clip.start) < edit.TOUCH;
   const trimTip =
@@ -1151,7 +1163,7 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
       ? "Drag to roll this cut"
       : tool === "ripple"
         ? "Drag to ripple trim"
-        : clip.kind === "image" || clip.kind === "text"
+        : isEndless(clip)
           ? "Drag to make it as long or short as you like\nShift pushes the clips after it"
           : "Drag to trim\nShift pushes the clips after it";
 
@@ -1208,7 +1220,8 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
             <IconLink />
           </span>
         )}
-        {clip.speed !== 1 && <b className="clip-speed">{+clip.speed.toFixed(2)}×</b>}
+        {clip.freeze ? <b className="clip-speed">Freeze</b> : clip.ramp ? <b className="clip-speed">Ramp {+clip.speed.toFixed(2)}×</b> : clip.speed !== 1 && <b className="clip-speed">{+clip.speed.toFixed(2)}×</b>}
+        {clip.reversed && <b className="clip-speed">Reversed</b>}
         <span className="clip-name">{label}</span>
         {w > 140 && <span className="clip-dur">{formatTime(clip.duration, fps)}</span>}
       </span>
@@ -1268,7 +1281,7 @@ function startMove(e: React.PointerEvent, clip: Clip, track: Track) {
     w: clamp(clip.duration * s.zoom, 24, 420),
     h: clamp(box.height, 24, 72),
     kind: clip.kind,
-    label: clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Clip"),
+    label: clipName(clip, media) ?? "Clip",
     image: clip.kind === "image" ? media?.previewUrl : media?.thumbs?.url,
     color: clip.color,
   };
@@ -1384,7 +1397,7 @@ function startTrim(e: React.PointerEvent, clip: Clip, side: "start" | "end", rip
   const pts = edit.snapPoints(s.project, new Set([clip.id, ...partners]), s.time);
   const media = clip.mediaId ? s.media[clip.mediaId] : undefined;
   // Photos and titles have no footage to run out of, so they stretch as far as you drag.
-  const endless = clip.kind === "image" || clip.kind === "text";
+  const endless = isEndless(clip);
   const finish = () => {
     setSnapAt(null);
     useStore.setState({ lifted: [] });
@@ -1465,7 +1478,7 @@ function startRoll(e: React.PointerEvent, clip: Clip, side: "start" | "end") {
 }
 
 function startSlip(e: React.PointerEvent, clip: Clip) {
-  if (clip.kind !== "video" && clip.kind !== "audio") {
+  if ((clip.kind !== "video" && clip.kind !== "audio") || clip.freeze) {
     useStore.getState().toast("info", "Slip works on video and audio clips.");
     return;
   }
@@ -1582,7 +1595,7 @@ function Thumbnails({ clip, media, zoom, height, vp, x }: { clip: Clip; media: M
   const last = Math.min(Math.ceil(w / tileW), Math.ceil((vp.left + vp.width - x) / tileW) + 1);
   const tiles = [];
   for (let i = first; i < last; i++) {
-    const t = clip.inPoint + ((i + 0.5) * tileW * clip.speed) / zoom;
+    const t = sourceAt(clip, ((i + 0.5) * tileW) / zoom);
     const idx = clamp(Math.floor((t / Math.max(0.001, media.duration)) * th.count), 0, th.count - 1);
     tiles.push(
       <span
@@ -1612,7 +1625,7 @@ function WaveformView({ clip, media, zoom, height, top, vp, x, strip }: { clip: 
   const to = Math.min(w, vp.left + vp.width - x + 100);
   const cw = Math.max(1, Math.floor(to - from));
   const peaks = media.waveform!;
-  const key = useMemo(() => `${from}|${cw}|${zoom}|${clip.inPoint}|${clip.speed}|${clip.volume}|${height}|${peaks.peaks.length}`, [from, cw, zoom, clip.inPoint, clip.speed, clip.volume, height, peaks.peaks.length]);
+  const key = useMemo(() => `${from}|${cw}|${zoom}|${clip.inPoint}|${clip.speed}|${clip.volume}|${height}|${media.id}|${peaks.peaks.length}|${clip.duration}|${clip.ramp ?? ""}`, [from, cw, zoom, clip.inPoint, clip.speed, clip.volume, height, media.id, peaks.peaks.length, clip.duration, clip.ramp]);
 
   useEffect(() => {
     const c = ref.current;
@@ -1629,8 +1642,8 @@ function WaveformView({ clip, media, zoom, height, top, vp, x, strip }: { clip: 
     const amp = strip ? height / 2 - 3 : (height - 18) / 2;
     const gain = Math.min(2, clip.volume);
     for (let px = 0; px < cw; px++) {
-      const t0 = clip.inPoint + ((from + px) / zoom) * clip.speed;
-      const t1 = clip.inPoint + ((from + px + 1) / zoom) * clip.speed;
+      const t0 = sourceAt(clip, (from + px) / zoom);
+      const t1 = sourceAt(clip, (from + px + 1) / zoom);
       let peak = 0;
       for (let i = Math.floor(t0 * pps); i <= Math.floor(t1 * pps); i++) peak = Math.max(peak, peaks.peaks[i] ?? 0);
       // The stored peaks are square roots, which flattens speech and music into a band; this brings the shape back.

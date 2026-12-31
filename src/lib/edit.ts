@@ -4,7 +4,8 @@
  */
 import type { Clip, Marker, Media, Project, Range, Track, TrackKind } from "../types";
 import { MIN_CLIP, clipEnd, collides, findClip, maxDuration, newTrack, packTrack, resolveOverlaps, sortTrack, splitClip, trackKindFor } from "./timeline";
-import { KEY_PROPS, shiftKeys } from "./keyframes";
+import { KEY_PROPS, propAt, shiftKeys } from "./keyframes";
+import { setEnd, sliceSource, speedAt } from "./retime";
 import { clamp, uid } from "./time";
 
 export type MediaMap = Record<string, Media | undefined>;
@@ -14,7 +15,7 @@ const EPS = 1e-6;
 export const TOUCH = 1e-3;
 
 const mediaOf = (c: Clip, media: MediaMap) => (c.mediaId ? media[c.mediaId] : undefined);
-const hasSource = (c: Clip) => c.kind === "video" || c.kind === "audio";
+const hasSource = (c: Clip) => (c.kind === "video" || c.kind === "audio") && !c.freeze;
 
 export const MARKER_COLORS = ["#ffb020", "#3fb6ff", "#4cd07d", "#ff5d73", "#b98cff", "#f2f2f2"];
 export const CLIP_COLORS = ["#4f8cff", "#2fbf9f", "#e0a030", "#e05d5d", "#b06ee0", "#e06ab0", "#7a8699"];
@@ -23,9 +24,9 @@ export const CLIP_COLORS = ["#4f8cff", "#2fbf9f", "#e0a030", "#e05d5d", "#b06ee0
 
 /** Moves the start of a clip by `dt` seconds, cutting into (dt > 0) or bringing back (dt < 0) its source. */
 export function trimStartBy(c: Clip, dt: number) {
+  if (hasSource(c)) sliceSource(c, dt, c.duration);
   c.start += dt;
   c.duration -= dt;
-  if (hasSource(c)) c.inPoint = Math.max(0, c.inPoint + dt * c.speed);
   shiftKeys(c, -dt);
   if (c.text?.words) c.text = { ...c.text, words: c.text.words.map((w) => ({ ...w, start: w.start - dt, end: w.end - dt })) };
   clampFades(c);
@@ -38,7 +39,7 @@ export function clampFades(c: Clip) {
 
 /** Furthest a clip's start can move earlier before it runs out of source. */
 export function headroom(c: Clip): number {
-  return hasSource(c) ? c.inPoint / c.speed : Infinity;
+  return hasSource(c) ? c.inPoint / speedAt(c, 0) : Infinity;
 }
 
 /** Track that holds the clip, or undefined. */
@@ -193,7 +194,7 @@ export function trimClip(p: Project, id: string, side: Side, dt: number, media: 
       const next = t.clips.filter((x) => x.id !== c.id && x.start >= oldEnd - TOUCH).sort((a, b) => a.start - b.start)[0];
       if (next) applied = Math.min(applied, next.start - oldEnd);
     }
-    c.duration += applied;
+    setEnd(c, c.duration + applied);
     clampFades(c);
     if (free && ripple && Math.abs(applied) > EPS) shiftAfter(t, oldEnd, applied, new Set([c.id]));
     return applied;
@@ -235,7 +236,7 @@ export function rollEdit(p: Project, leftId: string, dt: number, media: MediaMap
   const hi = Math.min(maxDuration(a, mediaOf(a, media)) - a.duration, b.duration - MIN_CLIP);
   const d = clamp(dt, Math.min(lo, 0), Math.max(hi, 0));
   if (Math.abs(d) < EPS) return 0;
-  a.duration += d;
+  setEnd(a, a.duration + d);
   clampFades(a);
   trimStartBy(b, d);
   return d;
@@ -283,7 +284,7 @@ export function slideClip(p: Project, id: string, dt: number, media: MediaMap): 
   const d = clamp(dt, Math.min(lo, 0), Math.max(hi, 0));
   if (Math.abs(d) < EPS) return 0;
   if (prev) {
-    prev.duration += d;
+    setEnd(prev, prev.duration + d);
     clampFades(prev);
   }
   c.start += d;
@@ -315,7 +316,7 @@ export function overwriteRange(t: Track, start: number, end: number, keep: Set<s
     if (before >= MIN_CLIP && after >= MIN_CLIP) {
       const parts = splitClip(c, end);
       if (parts) {
-        parts[0].duration = before;
+        setEnd(parts[0], before);
         clampFades(parts[0]);
         delete parts[1].linkId;
         out.push(parts[0], parts[1]);
@@ -323,7 +324,7 @@ export function overwriteRange(t: Track, start: number, end: number, keep: Set<s
       }
     }
     if (before >= MIN_CLIP) {
-      c.duration = before;
+      setEnd(c, before);
       clampFades(c);
       out.push(c);
     } else if (after >= MIN_CLIP) {
@@ -412,7 +413,7 @@ export function insertOnMain(main: Track, c: Clip, at: number) {
 /** Changes how fast a clip plays. It keeps the same footage, so it gets shorter or longer; keyframes stretch with it. */
 export function setClipSpeed(p: Project, id: string, speed: number, media: MediaMap) {
   const f = findClip(p, id);
-  if (!f || f.track.locked) return;
+  if (!f || f.track.locked || f.clip.freeze) return;
   const c = f.clip;
   const v = clamp(speed, 0.05, 100);
   const k = c.speed / v;
@@ -422,6 +423,41 @@ export function setClipSpeed(p: Project, id: string, speed: number, media: Media
   if (c.keyframes) for (const prop of KEY_PROPS) for (const key of c.keyframes[prop] ?? []) key.t *= k;
   clampFades(c);
   if (!f.track.main && collides(f.track, c.start, c.duration, c.id)) resolveOverlaps(f.track, c.id);
+}
+
+/** Seconds a frozen frame is held at first. */
+export const FREEZE_DEFAULT = 2;
+
+/**
+ * Holds the frame at `t`: the clip is cut there and a still of that frame goes in between, pushing what follows.
+ * Returns the id of the still, or null when `t` is not over a video.
+ */
+export function freezeFrame(p: Project, id: string, t: number, fps: number, media: MediaMap): string | null {
+  const f = findClip(p, id);
+  if (!f || f.track.locked || f.clip.kind !== "video" || f.clip.freeze || t < f.clip.start || t > clipEnd(f.clip)) return null;
+  const { clip: c, track } = f;
+  const still: Clip = structuredClone(c);
+  still.id = uid("c");
+  sliceSource(still, t - c.start, Math.max(c.duration, t - c.start + 0.01));
+  const m = mediaOf(c, media);
+  if (m) still.inPoint = Math.min(still.inPoint, Math.max(0, m.duration - 1.5 / (m.fps || fps)));
+  Object.assign(still, { freeze: true, duration: FREEZE_DEFAULT, speed: 1, volume: 0, fadeIn: 0, fadeOut: 0 });
+  for (const k of ["ramp", "linkId", "transition", "reversed", "denoise"] as const) delete still[k];
+  if (still.keyframes) {
+    // The still keeps the place the picture had at that moment.
+    Object.assign(still, Object.fromEntries(KEY_PROPS.map((prop) => [prop, propAt(c, prop, t)])));
+    delete still.keyframes;
+  }
+  const parts = splitClip(c, t);
+  const at = parts ? t : t - c.start < c.duration / 2 ? c.start : clipEnd(c);
+  if (parts) track.clips.splice(f.index, 1, parts[0], parts[1]);
+  if (!track.main) shiftAfter(track, at, FREEZE_DEFAULT);
+  // Just before what follows, so sorting puts it in between.
+  still.start = track.main ? at - 1e-5 : at;
+  track.clips.push(still);
+  if (track.main) packTrack(track);
+  else sortTrack(track);
+  return still.id;
 }
 
 /* ------------------------------------------------------------------ markers and range */

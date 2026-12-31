@@ -2,26 +2,30 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CLIP_COLORS } from "../lib/edit";
 import { useStore } from "../store";
 import type { Clip, KeyProp, Media, Project, TextStyle, TransitionKind } from "../types";
-import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip } from "../lib/timeline";
+import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip, isEndless } from "../lib/timeline";
 import { EASES, KEY_PROPS, KEY_SNAP, animated, clearKeys, keyIndex, keyTimes, keysOf, setPropAt, toggleKey } from "../lib/keyframes";
 import { formatTime } from "../lib/time";
+import { shapeName } from "../engine/shapes";
 import { FONT_LABELS, FONT_STACKS } from "../engine/draw";
 import { activeFilter } from "../lib/filters";
 import { ColorField } from "./ColorField";
 import { Slider, Toggle } from "./Controls";
-import { IconDetach, IconKey, IconRotate } from "./Icons";
+import { AreaTab, BlendField, CropSection, EvenVolumeButton, KeySection, LutSection, RampSection, ShapeTab, SoundSections, TimeTricks, ToneSliders } from "./ClipEffects";
+import { IconDetach, IconHistory, IconKey, IconRotate } from "./Icons";
 import { FPS_OPTIONS, Select } from "./Select";
 import { TextAnimFields } from "./TextAnimFields";
 
 const FONT_OPTIONS = Object.entries(FONT_LABELS).map(([value, label]) => ({ value, label, style: { fontFamily: FONT_STACKS[value] } }));
 
-type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
+type TabId = "text" | "shape" | "area" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
 
-const TAB_LABEL: Record<TabId, string> = { text: "Text", basic: "Basic", color: "Color", audio: "Audio", speed: "Speed", fade: "Fade", transition: "Transition" };
+const TAB_LABEL: Record<TabId, string> = { text: "Text", shape: "Shape", area: "Area", basic: "Basic", color: "Color", audio: "Audio", speed: "Speed", fade: "Fade", transition: "Transition" };
 
 function tabsFor(c: Clip, hasAudio: boolean): TabId[] {
   if (c.kind === "text") return ["text", "basic", "fade"];
-  if (c.kind === "image") return ["basic", "color", "fade"];
+  if (c.kind === "shape") return ["shape", "basic", "fade"];
+  if (c.kind === "blur") return ["area", "fade"];
+  if (c.kind === "image" || c.freeze) return ["basic", "color", "fade"];
   if (c.kind === "audio") return ["audio", "speed", "fade"];
   return hasAudio ? ["basic", "color", "audio", "speed", "fade"] : ["basic", "color", "speed", "fade"];
 }
@@ -32,11 +36,11 @@ export function Inspector() {
   // Remembered across clips, so stepping through clips keeps you on the same kind of control.
   const [tab, setTab] = useState<TabId>("basic");
 
-  // Coming to a text from another kind of clip, its words are what one wants to change first.
-  const isText = clip?.kind === "text";
+  // Coming to a text or shape from another kind of clip, what it says or looks like is what one wants to change first.
+  const kind = clip?.kind;
   useEffect(() => {
-    if (isText) setTab((t) => (t === "basic" ? "text" : t));
-  }, [isText]);
+    if (kind === "text" || kind === "shape") setTab((t) => (t === "basic" ? kind : t));
+  }, [kind]);
 
   // Double-clicking text in the preview jumps straight to its words.
   useEffect(() => {
@@ -82,7 +86,7 @@ export function Inspector() {
   );
 }
 
-function useClipUpdate(id: string) {
+export function useClipUpdate(id: string) {
   const update = useStore((s) => s.update);
   return (fn: (c: Clip, p: Project) => void) =>
     update((p) => {
@@ -91,7 +95,15 @@ function useClipUpdate(id: string) {
     });
 }
 
-const KIND_LABEL: Record<Clip["kind"], string> = { video: "Video", image: "Photo", audio: "Audio", text: "Text" };
+/** What a clip is called in the editor. Undefined when its file is unknown. */
+export function clipName(c: Clip, media: Media | undefined): string | undefined {
+  if (c.kind === "text") return c.text?.content.split("\n")[0] || "Text";
+  if (c.kind === "shape") return c.shape ? shapeName(c.shape) : "Shape";
+  if (c.kind === "blur") return c.region?.mode === "pixelate" ? "Pixelate" : "Blur";
+  return media?.name;
+}
+
+const KIND_LABEL: Record<Clip["kind"], string> = { video: "Video", image: "Photo", audio: "Audio", text: "Text", shape: "Shape", blur: "Hidden area" };
 
 function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: (t: TabId) => void }) {
   const media = useStore((s) => (clip.mediaId ? s.media[clip.mediaId] : undefined));
@@ -104,12 +116,12 @@ function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: 
   });
   const tabs = afterCut ? [...tabsFor(clip, hasAudio), "transition" as const] : tabsFor(clip, hasAudio);
   const active = tabs.includes(tab) ? tab : tabs[0];
-  const name = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing file");
+  const name = clipName(clip, media) ?? "Missing file";
 
   return (
     <>
       <div className="insp-head">
-        <span className={`kind-chip ${clip.kind}`}>{KIND_LABEL[clip.kind]}</span>
+        <span className={`kind-chip ${clip.kind}`}>{clip.freeze ? "Freeze" : KIND_LABEL[clip.kind]}</span>
         <span className="insp-name" title={media?.path ?? name}>
           {name}
         </span>
@@ -143,9 +155,11 @@ function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: 
       </div>
       <div className="panel-body" role="tabpanel" id="insp-panel" aria-labelledby={`insp-tab-${active}`}>
         {active === "text" && <TextTab clip={clip} />}
+        {active === "shape" && <ShapeTab clip={clip} />}
+        {active === "area" && <AreaPlace clip={clip} />}
         {active === "basic" && <BasicTab clip={clip} media={media} />}
         {active === "color" && <ColorTab clip={clip} />}
-        {active === "audio" && <AudioTab clip={clip} />}
+        {active === "audio" && <AudioTab clip={clip} media={media} />}
         {active === "speed" && <SpeedTab clip={clip} media={media} />}
         {active === "fade" && <FadeTab clip={clip} />}
         {active === "transition" && <TransitionTab clip={clip} />}
@@ -154,7 +168,7 @@ function ClipInspector({ clip, tab, setTab }: { clip: Clip; tab: TabId; setTab: 
   );
 }
 
-function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+export function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
   return (
     <section className="insp-section">
       <div className="insp-section-head">
@@ -363,11 +377,28 @@ function BasicTab({ clip, media }: { clip: Clip; media?: Media }) {
         <Slider label="Angle" value={shown.rotation} min={-180} max={180} step={1} unit="°" reset={0} onChange={(v) => put("rotation", v)} extra={key("rotation")} />
         <Toggle label="Mirror" checked={clip.flipH} onChange={(v) => set((c) => void (c.flipH = v))} />
       </Section>
+      {isMedia && media && <CropSection clip={clip} media={media} />}
       <Section title="Blend">
         <Slider label="Opacity" value={shown.opacity} min={0} max={1} step={0.01} display={100} unit="%" reset={1} onChange={(v) => put("opacity", v)} extra={key("opacity")} />
+        <BlendField clip={clip} />
       </Section>
       <AnimationSection clip={clip} />
-      {clip.kind === "image" && <LengthSection clip={clip} />}
+      {isEndless(clip) && <LengthSection clip={clip} />}
+    </>
+  );
+}
+
+/** Place of a hidden area, with the same keyframes as any other clip, so it can follow what it hides. */
+function AreaPlace({ clip }: { clip: Clip }) {
+  const set = useClipUpdate(clip.id);
+  const time = useStore((s) => s.time);
+  const now = Math.min(Math.max(time, clip.start), clipEnd(clip));
+  const shown = animated(clip, now);
+  return (
+    <>
+      <AreaTab clip={clip} keyButtons={{ x: <KeyButton clip={clip} prop="x" />, y: <KeyButton clip={clip} prop="y" />, at: { x: shown.x, y: shown.y }, put: (prop, v) => set((c) => setPropAt(c, prop, now, v)) }} />
+      <AnimationSection clip={clip} />
+      <LengthSection clip={clip} />
     </>
   );
 }
@@ -457,12 +488,13 @@ function AnimationSection({ clip }: { clip: Clip }) {
 function ColorTab({ clip }: { clip: Clip }) {
   const set = useClipUpdate(clip.id);
   const f = activeFilter(clip);
-  const touched = Math.abs(clip.brightness) > 1e-3 || Math.abs(clip.contrast - 1) > 1e-3 || Math.abs(clip.saturation - 1) > 1e-3;
+  const touched = Math.abs(clip.brightness) > 1e-3 || Math.abs(clip.contrast - 1) > 1e-3 || Math.abs(clip.saturation - 1) > 1e-3 || !!(clip.temperature || clip.tint || clip.shadows || clip.highlights);
   return (
+    <>
     <Section
       title={f && f.id !== "none" ? `Adjust · ${f.name} filter` : "Adjust"}
       action={
-        <button className="btn small" disabled={!touched} onClick={() => set((c) => Object.assign(c, { brightness: 0, contrast: 1, saturation: 1 }))}>
+        <button className="btn small" disabled={!touched} onClick={() => set((c) => (Object.assign(c, { brightness: 0, contrast: 1, saturation: 1 }), delete c.temperature, delete c.tint, delete c.shadows, delete c.highlights))}>
           Reset all
         </button>
       }
@@ -470,20 +502,25 @@ function ColorTab({ clip }: { clip: Clip }) {
       <Slider label="Brightness" value={clip.brightness} min={-0.5} max={0.5} step={0.01} display={100} reset={0} onChange={(v) => set((c) => void (c.brightness = v))} />
       <Slider label="Contrast" value={clip.contrast} min={0.2} max={2} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.contrast = v))} />
       <Slider label="Saturation" value={clip.saturation} min={0} max={3} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.saturation = v))} />
+      <ToneSliders clip={clip} />
       <p className="muted small">Ready-made looks are in Filters, on the left.</p>
     </Section>
+      <LutSection clip={clip} />
+      <KeySection clip={clip} />
+    </>
   );
 }
 
-function AudioTab({ clip }: { clip: Clip }) {
+function AudioTab({ clip, media }: { clip: Clip; media?: Media }) {
   const set = useClipUpdate(clip.id);
   const detach = useStore((s) => s.detachAudio);
   return (
     <>
-      <Section title="Volume">
+      <Section title="Volume" action={<EvenVolumeButton ids={[clip.id]} />}>
         <Slider label="Volume" value={clip.volume} min={0} max={4} step={0.01} display={100} unit="%" reset={1} onChange={(v) => set((c) => void (c.volume = v))} />
         <Toggle label="Mute this clip" checked={clip.volume === 0} onChange={(v) => set((c) => void (c.volume = v ? 0 : 1))} />
       </Section>
+      <SoundSections clip={clip} media={media} />
       {clip.kind === "video" && (
         <Section title="Separate the sound">
           <p className="muted small">Puts the sound on its own audio track so you can trim, move or fade it apart from the picture.</p>
@@ -503,6 +540,7 @@ function SpeedTab({ clip }: { clip: Clip; media?: Media }) {
   // Keeps the same footage; the clip gets shorter or longer on the timeline and its keyframes stretch with it.
   const setSpeed = (v: number) => useStore.getState().setSpeed([clip.id], v);
   return (
+    <>
     <Section title="Speed">
       <div className="chips" role="group" aria-label="Speed presets">
         {SPEEDS.map((v) => (
@@ -516,6 +554,9 @@ function SpeedTab({ clip }: { clip: Clip; media?: Media }) {
         New length: {clip.duration.toFixed(2)} s. Sound keeps its pitch.
       </p>
     </Section>
+      <RampSection clip={clip} />
+      {clip.kind === "video" && <TimeTricks clip={clip} />}
+    </>
   );
 }
 
@@ -580,6 +621,7 @@ function TransitionTab({ clip }: { clip: Clip }) {
 
 function ProjectInspector() {
   const p = useStore((s) => s.project);
+  const path = useStore((s) => s.filePath);
   const update = useStore((s) => s.update);
   const ratio = p.width / p.height;
 
@@ -626,6 +668,15 @@ function ProjectInspector() {
         <ColorField label="Background" value={p.background} onChange={(v) => update((pr) => void (pr.background = v))} />
       </Section>
 
+      {path && (
+        <Section title="Safety net">
+          <p className="muted small">RexCut keeps earlier versions of this project while you edit.</p>
+          <button className="btn small" onClick={() => useStore.getState().set({ versionsOf: { path, name: p.name } })}>
+            <IconHistory /> Earlier versions
+          </button>
+        </Section>
+      )}
+
       <Section title="Keyboard">
         <dl className="shortcuts">
           <dt>Space</dt>
@@ -668,6 +719,7 @@ function MultiInspector({ ids }: { ids: string[] }) {
           <button className="btn small" onClick={s.markSelection}>
             Mark in–out
           </button>
+          <EvenVolumeButton ids={ids} />
         </div>
       </Section>
       <Section title="Speed">

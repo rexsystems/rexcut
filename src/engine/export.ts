@@ -1,7 +1,10 @@
 import type { Clip, KeyProp, Keyframe, Media, Project } from "../types";
 import { clipHandles, cutBefore, overlaps, projectDuration } from "../lib/timeline";
+import { duckSteps } from "../lib/duck";
 import { audible } from "../lib/edit";
-import { textToPng } from "./draw";
+import { lookOf, toCube, type UserLut } from "../lib/look";
+import { partsOf } from "../lib/retime";
+import { clipToPng, croppedSize, ellipsePng, regionBlock, regionBox, regionSigma } from "./draw";
 import { KEY_PROPS, keysOf, maxScale, propAt } from "../lib/keyframes";
 import { POP, popAlpha, popScale, stateChanges, type TextState } from "../lib/textAnim";
 
@@ -75,17 +78,47 @@ export function audioClips(p: Project, media: Record<string, Media>) {
     for (const c of track.clips) {
       const m = c.mediaId ? media[c.mediaId] : undefined;
       if (m && !m.missing && m.hasAudio && (c.kind === "video" || c.kind === "audio") && c.volume > 0) {
-        audio.push({ path: m.path, start: c.start, duration: c.duration, inPoint: c.inPoint, speed: c.speed, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut });
+        if (c.freeze) continue;
+        audio.push({
+          path: (c.denoise && m.clean?.[c.denoise]?.path) || m.path,
+          start: c.start,
+          duration: c.duration,
+          inPoint: c.inPoint,
+          speed: c.speed,
+          parts: c.ramp?.length ? partsOf(c).map((x) => ({ from: x.inPoint - c.inPoint, duration: x.duration, speed: x.speed })) : [],
+          volume: c.volume,
+          gains: duckSteps(p, media, track, c),
+          fadeIn: c.fadeIn,
+          fadeOut: c.fadeOut,
+        });
       }
     }
   }
   return audio;
 }
 
+/** The footage a ramped clip runs through, from `lead` before it to `tail` after it, as stretches of constant speed. */
+function warpOf(c: Clip, lead: number, tail: number, length: number) {
+  const parts = partsOf(c);
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  first.inPoint -= lead * first.speed;
+  first.duration += lead;
+  last.duration += tail;
+  // Where the file has no more footage, its first or last frame is held.
+  const holdStart = Math.max(0, -first.inPoint) / first.speed;
+  first.inPoint += holdStart * first.speed;
+  first.duration -= holdStart;
+  const over = length > 0 ? Math.max(0, last.inPoint + last.duration * last.speed - length) / last.speed : 0;
+  last.duration -= over;
+  return { inPoint: first.inPoint, holdStart, holdEnd: over, warp: parts.map((x) => ({ source: x.duration * x.speed, speed: x.speed })) };
+}
+
 /** Flattens the timeline into what the Rust exporter needs: layers bottom-to-top plus audio clips. */
-export async function buildExportRequest(p: Project, media: Record<string, Media>, s: ExportSettings) {
+export async function buildExportRequest(p: Project, media: Record<string, Media>, luts: Record<string, UserLut>, s: ExportSettings) {
   const layers: unknown[] = [];
   const audio = audioClips(p, media);
+  const looks: Record<string, { color: string; alpha: string | null }> = {};
 
   for (let i = p.tracks.length - 1; i >= 0; i--) {
     const track = p.tracks[i];
@@ -111,16 +144,33 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
         scale: c.scale,
         rotation: c.rotation,
         flipH: c.flipH,
-        brightness: c.brightness,
-        contrast: c.contrast,
-        saturation: c.saturation,
+        blend: c.blend && c.blend !== "normal" ? c.blend : null,
         fadeIn: c.fadeIn,
         fadeOut: c.fadeOut,
         transitionIn: into && overlaps(into.kind) ? into : null,
         transitionOut: out && overlaps(out.kind) ? out : null,
         keyframes: keyframesFor(c),
       };
-      if (c.kind === "text") {
+      const picture = () => {
+        const look = lookOf(c, luts);
+        if (look) looks[look.id] ??= { color: toCube(look, "color"), alpha: look.keyed ? toCube(look, "alpha") : null };
+        const [srcWidth, srcHeight] = croppedSize(c.crop, m!.width, m!.height);
+        return { ...common, path: m!.path, srcWidth: Math.round(srcWidth), srcHeight: Math.round(srcHeight), crop: c.crop ?? null, look: look?.id ?? null };
+      };
+      if (c.kind === "blur" && c.region) {
+        const b = regionBox(c, c.region, s.width, s.height);
+        const block = regionBlock(c.region.amount, s.width, s.height);
+        layers.push({
+          ...common,
+          kind: "blur",
+          srcWidth: b.w,
+          srcHeight: b.h,
+          pixelate: c.region.mode === "pixelate" ? [Math.max(1, Math.round(b.w / block)), Math.max(1, Math.round(b.h / block))] : null,
+          sigma: regionSigma(c.region.amount, s.width, s.height),
+          png: c.region.round ? ellipsePng(b.w, b.h) : null,
+          blend: null,
+        });
+      } else if (c.kind === "text" || c.kind === "shape") {
         // Text is drawn by the same code as the preview. Still text carries its place, size, angle,
         // mirror and opacity in the picture; moving text (keyframes or a pop-in) is drawn plain and
         // FFmpeg moves it. Word animations become a run of pictures, one for each change.
@@ -129,8 +179,8 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
         const k = moves(tc) ? oversample(maxScale(tc)) : 0;
         const [pw, ph] = padded(s.width, s.height, k || 1);
         const draw = (st: TextState | null) =>
-          k ? textToPng({ ...tc, x: 0, y: 0, rotation: 0, scale: 1, opacity: plainOpacity }, s.width, s.height, { width: pw, height: ph, scale: k }, st) : textToPng({ ...tc, opacity: plainOpacity }, s.width, s.height, null, st);
-        const changes = stateChanges(c, s.fps);
+          k ? clipToPng({ ...tc, x: 0, y: 0, rotation: 0, scale: 1, opacity: plainOpacity }, s.width, s.height, { width: pw, height: ph, scale: k }, st) : clipToPng({ ...tc, opacity: plainOpacity }, s.width, s.height, null, st);
+        const changes = c.kind === "text" ? stateChanges(c, s.fps) : [{ at: 0, state: null }];
         const pngs: string[] = [];
         for (const ch of changes) pngs.push(await draw(ch.state));
         layers.push({
@@ -146,7 +196,11 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
           inPoint: 0,
         });
       } else if (m && c.kind === "image") {
-        layers.push({ ...common, kind: c.kind, path: m.path, srcWidth: m.width, srcHeight: m.height });
+        layers.push({ ...picture(), kind: "image" });
+      } else if (m && c.kind === "video" && c.freeze) {
+        layers.push({ ...picture(), kind: "video", freeze: true, speed: 1 });
+      } else if (m && c.kind === "video" && c.ramp?.length) {
+        layers.push({ ...picture(), kind: "video", ...warpOf(c, lead, tail, m.duration) });
       } else if (m && c.kind === "video") {
         // Where the handles run past the ends of the file, the first or last frame is held, as in the preview.
         let from = c.inPoint - lead * c.speed;
@@ -155,7 +209,7 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
         const holdEnd = m.duration > 0 ? Math.max(0, to - m.duration) / c.speed : 0;
         from = Math.max(0, from);
         to = m.duration > 0 ? Math.min(m.duration, to) : to;
-        layers.push({ ...common, kind: "video", inPoint: from, holdStart, holdEnd, path: m.path, srcWidth: m.width, srcHeight: m.height });
+        layers.push({ ...picture(), kind: "video", inPoint: from, holdStart, holdEnd });
       }
     }
     // Fades through a colour sit right above the main track.
@@ -180,6 +234,7 @@ export async function buildExportRequest(p: Project, media: Record<string, Media
     hardware: s.hardware,
     audioBitrate: s.audioBitrate,
     layers,
+    looks,
     audio,
   };
 }

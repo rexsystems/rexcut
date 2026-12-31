@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { mixPeak } from "../lib/duck";
 import { selectedClip, useStore } from "../store";
 import { PreviewEngine } from "../engine/preview";
-import { clipBox } from "../engine/draw";
+import { NO_CROP, clipBox } from "../engine/draw";
 import { animated, setPropAt } from "../lib/keyframes";
-import { ASPECT_PRESETS, clipEnd, isVisual, projectDuration } from "../lib/timeline";
+import { ASPECT_PRESETS, clipEnd, containSize, isVisual, projectDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { IconFrameBack, IconFrameForward, IconFullscreen, IconPause, IconPlay } from "./Icons";
 import { RatioIcon, Select } from "./Select";
@@ -18,6 +19,15 @@ export function Preview() {
   const [size, setSize] = useState({ w: 0, h: 0 });
   const width = useStore((s) => s.project.width);
   const height = useStore((s) => s.project.height);
+  const cropping = useStore((s) => s.cropping);
+  const selection = useStore((s) => s.selection);
+
+  // Cropping and picking a color belong to the selected clip and end with it.
+  useEffect(() => {
+    const s = useStore.getState();
+    if (s.cropping && !selection.includes(s.cropping)) s.set({ cropping: null });
+    if (s.picking && !selection.includes(s.picking)) s.set({ picking: null });
+  }, [selection]);
 
   useEffect(() => {
     const engine = new PreviewEngine(canvasRef.current!);
@@ -54,7 +64,7 @@ export function Preview() {
       <div className="preview-stage" ref={wrapRef}>
         <div className="preview-frame" style={{ width: size.w, height: size.h }}>
           <canvas ref={canvasRef} style={{ width: size.w, height: size.h }} aria-label="Video preview" role="img" />
-          <SelectionOverlay w={size.w} h={size.h} />
+          {cropping ? <CropOverlay key={cropping} id={cropping} w={size.w} h={size.h} /> : <SelectionOverlay w={size.w} h={size.h} />}
           <EmptyHint />
         </div>
       </div>
@@ -87,7 +97,7 @@ function hitTest(x: number, y: number, w: number, h: number): string | null {
       const c = animated(track.clips[i], t);
       if (t < c.start || t >= clipEnd(c) || !isVisual(c) || c.opacity <= 0.02) continue;
       const m = c.mediaId ? s.media[c.mediaId] : undefined;
-      if (c.kind !== "text" && !m) continue;
+      if ((c.kind === "video" || c.kind === "image") && !m) continue;
       const box = clipBox(c, w, h, m?.width ?? 0, m?.height ?? 0);
       const a = (-box.rotation * Math.PI) / 180;
       const dx = x - box.cx;
@@ -167,6 +177,94 @@ function transform(mode: DragMode, clipId: string, e: React.PointerEvent, frame:
   window.addEventListener("pointercancel", up);
 }
 
+/** Average color of a few pixels of the preview, at a point given as fractions of its size. */
+function colorUnder(canvas: HTMLCanvasElement, x: number, y: number): string {
+  const n = 5;
+  const d = canvas.getContext("2d")!.getImageData(Math.round(x * canvas.width) - 2, Math.round(y * canvas.height) - 2, n, n).data;
+  const mean = (c: number) => Math.round(Array.from({ length: n * n }, (_, i) => d[i * 4 + c]).reduce((a, b) => a + b, 0) / (n * n));
+  return `#${[0, 1, 2].map((c) => mean(c).toString(16).padStart(2, "0")).join("")}`;
+}
+
+const MIN_CROP = 0.05;
+type CropGrip = "move" | "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+const CROP_GRIPS: CropGrip[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+/** The whole picture of a clip with a frame over the part to keep. The engine draws the picture (see `cropping`). */
+function CropOverlay({ id, w, h }: { id: string; w: number; h: number }) {
+  const clip = useStore((s) => s.project.tracks.flatMap((t) => t.clips).find((c) => c.id === id));
+  const media = useStore((s) => (clip?.mediaId ? s.media[clip.mediaId] : undefined));
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  if (!clip || !media) return null;
+  const [pw, ph] = containSize(media.width, media.height, w, h);
+  const c = clip.crop ?? NO_CROP;
+
+  const grab = (grip: CropGrip) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const { clientX: x0, clientY: y0 } = e;
+    const s = useStore.getState();
+    s.begin();
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - x0) / pw;
+      const dy = (ev.clientY - y0) / ph;
+      const fit = (v: number, max: number) => Math.min(Math.max(0, max), Math.max(0, v));
+      const next = { ...c };
+      if (grip === "move") {
+        const mx = Math.min(c.r, Math.max(-c.l, dx));
+        const my = Math.min(c.b, Math.max(-c.t, dy));
+        Object.assign(next, { l: c.l + mx, r: c.r - mx, t: c.t + my, b: c.b - my });
+      } else {
+        if (grip.includes("w")) next.l = fit(c.l + dx, 1 - c.r - MIN_CROP);
+        if (grip.includes("e")) next.r = fit(c.r - dx, 1 - c.l - MIN_CROP);
+        if (grip.includes("n")) next.t = fit(c.t + dy, 1 - c.b - MIN_CROP);
+        if (grip.includes("s")) next.b = fit(c.b - dy, 1 - c.t - MIN_CROP);
+      }
+      s.updateFromBase((p) => {
+        for (const t of p.tracks)
+          for (const x of t.clips) {
+            if (x.id !== id) continue;
+            if (next.l + next.t + next.r + next.b < 1e-3) delete x.crop;
+            else x.crop = next;
+          }
+      });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      useStore.getState().end();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const done = () => useStore.getState().set({ cropping: null });
+  return (
+    <div
+      ref={ref}
+      className="crop-layer"
+      tabIndex={-1}
+      style={{ left: (w - pw) / 2, top: (h - ph) / 2, width: pw, height: ph }}
+      onDoubleClick={done}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" && e.key !== "Enter") return;
+        e.preventDefault();
+        e.stopPropagation();
+        done();
+      }}
+    >
+      <div className="crop-frame" style={{ left: `${c.l * 100}%`, top: `${c.t * 100}%`, right: `${c.r * 100}%`, bottom: `${c.b * 100}%` }} onPointerDown={grab("move")}>
+        {CROP_GRIPS.map((g) => (
+          <span key={g} className={`crop-grip ${g}`} onPointerDown={grab(g)} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Click anything in the picture to select it and drag it straight away. The selected clip gets
  * corner handles to scale and a knob to rotate. Double-click text to edit the words.
@@ -178,10 +276,20 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
   const hidden = useStore((s) => (clip ? s.project.tracks.find((t) => t.clips.some((c) => c.id === clip.id))?.hidden : true));
   const [guides, setGuides] = useState<Guides>(NO_GUIDES);
 
+  const picking = useStore((s) => s.picking);
+
   const pick = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const frame = e.currentTarget.parentElement!;
     const r = frame.getBoundingClientRect();
+    if (picking) {
+      const color = colorUnder(frame.querySelector("canvas")!, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+      useStore.getState().update((p) => {
+        for (const t of p.tracks) for (const c of t.clips) if (c.id === picking && c.key) c.key = { ...c.key, color };
+      });
+      useStore.getState().set({ picking: null });
+      return;
+    }
     const id = hitTest(e.clientX - r.left, e.clientY - r.top, w, h);
     const s = useStore.getState();
     if (!id) {
@@ -211,7 +319,7 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
   return (
     <>
       <div
-        className="pick-layer"
+        className={`pick-layer${picking ? " picking" : ""}`}
         onPointerDown={pick}
         onDoubleClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
@@ -223,7 +331,7 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
       />
       {guides.v && <span className="guide v" aria-hidden="true" />}
       {guides.h && <span className="guide h" aria-hidden="true" />}
-      {box && clip && (
+      {box && clip && !picking && (
         <div
           className="sel-box"
           style={{ left: box.cx - box.w / 2, top: box.cy - box.h / 2, width: box.w, height: box.h, transform: `rotate(${box.rotation}deg)` }}
@@ -234,7 +342,7 @@ function SelectionOverlay({ w, h }: { w: number; h: number }) {
           {(["nw", "ne", "sw", "se"] as const).map((c) => (
             <span key={c} className={`sel-handle ${c}`} onPointerDown={drag("scale")} />
           ))}
-          <span className={`sel-rotate ${knob}`} onPointerDown={drag("rotate")} title="Drag to rotate. Hold Shift for free angles." />
+          {clip.kind !== "blur" && <span className={`sel-rotate ${knob}`} onPointerDown={drag("rotate")} title="Drag to rotate. Hold Shift for free angles." />}
           {guides.angle !== null && (
             <span className="sel-angle" style={{ transform: `translateX(-50%) rotate(${-box.rotation}deg)` }}>
               {guides.angle}°
@@ -271,12 +379,37 @@ function Transport({ stageRef }: { stageRef: React.RefObject<HTMLDivElement | nu
           <IconFrameForward />
         </button>
       </div>
-      <span className="timecode total">{formatTime(total, fps)}</span>
+      <span className="transport-end">
+        <span className="timecode total">{formatTime(total, fps)}</span>
+        <LevelMeter />
+      </span>
       <RatioSelect />
       <button className="icon-btn fullscreen" onClick={() => void stageRef.current?.requestFullscreen?.()} aria-label="Full screen preview" title="Full screen preview">
         <IconFullscreen />
       </button>
     </div>
+  );
+}
+
+/** How loud the timeline is right now, worked out from the waveforms. Red means the export would distort. */
+function LevelMeter() {
+  const project = useStore((s) => s.project);
+  const media = useStore((s) => s.media);
+  const time = useStore((s) => s.time);
+  const playing = useStore((s) => s.playing);
+  const held = useRef({ db: -60, at: 0 });
+  const peak = mixPeak(project, media, time);
+  const db = Math.max(-60, 20 * Math.log10(Math.max(1e-3, peak)));
+  const now = performance.now();
+  // The mark stays on the loudest moment for a second, long enough to read.
+  if (!playing || db >= held.current.db || now - held.current.at > 1000) held.current = { db, at: now };
+  const at = (v: number) => `${((v + 48) / 48) * 100}%`;
+  const label = peak > 1 ? "Too loud: turn some clips down" : `Sound level ${db <= -48 ? "silent" : `${Math.round(db)} dB`}`;
+  return (
+    <span className={`meter${held.current.db > 0 ? " hot" : ""}`} role="img" aria-label={label} data-tip={`${label}\nBest between -12 and -3 dB at the loudest moments`}>
+      <span className="meter-bar" style={{ clipPath: `inset(0 calc(100% - ${at(Math.max(-48, Math.min(0, db)))}) 0 0)` }} />
+      {held.current.db > -48 && <span className="meter-hold" style={{ left: at(Math.min(-0.8, held.current.db)) }} />}
+    </span>
   );
 }
 
