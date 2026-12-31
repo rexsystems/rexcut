@@ -5,11 +5,15 @@ import type { Clip, KeyProp, Media, Project, TextStyle, TransitionKind } from ".
 import { ASPECT_PRESETS, TRANSITION_DEFAULT, TRANSITION_MAX, TRANSITIONS, clipEnd, findClip } from "../lib/timeline";
 import { EASES, KEY_PROPS, KEY_SNAP, animated, clearKeys, keyIndex, keyTimes, keysOf, setPropAt, toggleKey } from "../lib/keyframes";
 import { formatTime } from "../lib/time";
-import { FONT_LABELS } from "../engine/draw";
+import { FONT_LABELS, FONT_STACKS } from "../engine/draw";
 import { activeFilter } from "../lib/filters";
-import { ColorField, Slider, Toggle } from "./Controls";
+import { ColorField } from "./ColorField";
+import { Slider, Toggle } from "./Controls";
 import { IconDetach, IconKey, IconRotate } from "./Icons";
+import { FPS_OPTIONS, Select } from "./Select";
 import { TextAnimFields } from "./TextAnimFields";
+
+const FONT_OPTIONS = Object.entries(FONT_LABELS).map(([value, label]) => ({ value, label, style: { fontFamily: FONT_STACKS[value] } }));
 
 type TabId = "text" | "basic" | "color" | "audio" | "speed" | "fade" | "transition";
 
@@ -27,6 +31,12 @@ export function Inspector() {
   const clip = useStore((s) => (s.selection.length === 1 ? (findClip(s.project, s.selection[0])?.clip ?? null) : null));
   // Remembered across clips, so stepping through clips keeps you on the same kind of control.
   const [tab, setTab] = useState<TabId>("basic");
+
+  // Coming to a text from another kind of clip, its words are what one wants to change first.
+  const isText = clip?.kind === "text";
+  useEffect(() => {
+    if (isText) setTab((t) => (t === "basic" ? "text" : t));
+  }, [isText]);
 
   // Double-clicking text in the preview jumps straight to its words.
   useEffect(() => {
@@ -275,13 +285,7 @@ function TextTab({ clip }: { clip: Clip }) {
       <Section title="Style">
         <div className="field row">
           <label htmlFor="text-font">Font</label>
-          <select id="text-font" value={t.font} onChange={(e) => setText({ font: e.target.value })}>
-            {Object.entries(FONT_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
+          <Select id="text-font" value={t.font} options={FONT_OPTIONS} onChange={(font) => setText({ font })} />
         </div>
         <Slider label="Size" value={t.size} min={12} max={400} step={1} unit="px" onChange={(v) => setText({ size: v })} />
         <div className="seg" role="group" aria-label="Text style">
@@ -617,13 +621,7 @@ function ProjectInspector() {
       <Section title="Playback">
         <div className="field row">
           <label htmlFor="proj-fps">Frame rate</label>
-          <select id="proj-fps" value={p.fps} onChange={(e) => update((pr) => void (pr.fps = +e.target.value))}>
-            {[23.976, 24, 25, 29.97, 30, 50, 60].map((f) => (
-              <option key={f} value={f}>
-                {f} fps
-              </option>
-            ))}
-          </select>
+          <Select id="proj-fps" value={p.fps} options={FPS_OPTIONS} fallback={`${p.fps} fps`} onChange={(fps) => update((pr) => void (pr.fps = fps))} />
         </div>
         <ColorField label="Background" value={p.background} onChange={(v) => update((pr) => void (pr.background = v))} />
       </Section>

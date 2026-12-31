@@ -1,10 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
-import { api, isDesktop, type ProjectSummary } from "../api";
+import { api, type ProjectSummary } from "../api";
 import { useStore } from "../store";
 import { createProject, openProjectFile, openProjectPath } from "../lib/actions";
 import { formatDuration } from "../lib/time";
-import { BrandMark, IconDuplicate, IconFolder, IconHelp, IconImport, IconTrash } from "./Icons";
+import { Logo } from "./Brand";
+import { confirmAction } from "./ConfirmDialog";
+import { IconDuplicate, IconFolder, IconHelp, IconImport, IconTrash } from "./Icons";
+import { TitleBar } from "./TitleBar";
+
+export function HomeBar() {
+  return (
+    <TitleBar>
+      <Logo />
+      <div className="home-actions">
+        <button className="icon-btn" onClick={() => useStore.getState().set({ helpOpen: true })} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+          <IconHelp />
+        </button>
+        <button className="btn ghost" onClick={openProjectFile}>
+          <IconFolder /> Open project file
+        </button>
+      </div>
+    </TitleBar>
+  );
+}
 
 const FORMATS = [
   { label: "16:9", w: 1920, h: 1080, use: "YouTube, landscape" },
@@ -69,8 +87,7 @@ export function Home() {
   };
 
   const remove = async (p: ProjectSummary) => {
-    const msg = `Delete "${p.name}"? The project file is removed. Your media files are not touched.`;
-    const ok = isDesktop() ? await ask(msg, { title: "Delete project", kind: "warning", okLabel: "Delete", cancelLabel: "Keep" }) : window.confirm(msg);
+    const ok = await confirmAction({ title: `Delete “${p.name}”?`, body: "The project file is removed for good. Your videos, photos and music stay where they are.", confirm: "Delete project", cancel: "Keep it" });
     if (!ok) return;
     try {
       await api.deleteProject(p.path);
@@ -91,23 +108,6 @@ export function Home() {
 
   return (
     <div className="home">
-      <header className="home-head">
-        <div className="brand">
-          <BrandMark />
-          <span className="wordmark">
-            Rex<span>Cut</span>
-          </span>
-        </div>
-        <div className="home-head-actions">
-          <button className="icon-btn" onClick={() => useStore.getState().set({ helpOpen: true })} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
-            <IconHelp />
-          </button>
-          <button className="btn ghost" onClick={openProjectFile}>
-            <IconFolder /> Open project file
-          </button>
-        </div>
-      </header>
-
       <main className="home-main">
         <section className="home-new" aria-labelledby="new-title">
           <div className="home-new-head">
@@ -119,20 +119,16 @@ export function Home() {
           </div>
           <p className="muted">Pick the shape of your video. You can change it later in the project settings.</p>
           <ul className="format-list">
-            {FORMATS.map((f) => {
-              const k = 64 / Math.max(f.w, f.h);
-              return (
-                <li key={f.label}>
-                  <button className="format-card" onClick={() => create(f.w, f.h)} disabled={busy || ffmpeg?.found === false}>
-                    <span className="format-shape-box" aria-hidden="true">
-                      <span className="format-shape" style={{ width: f.w * k, height: f.h * k }} />
-                    </span>
-                    <span className="format-label">{f.label}</span>
-                    <span className="format-use">{f.use}</span>
-                  </button>
-                </li>
-              );
-            })}
+            {FORMATS.map((f) => (
+              <li key={f.label} style={{ flexGrow: f.w / f.h }}>
+                <button className="format" onClick={() => create(f.w, f.h)} disabled={busy || ffmpeg?.found === false} aria-label={`${f.label}, ${f.use}`}>
+                  <span className="format-frame" style={{ aspectRatio: `${f.w} / ${f.h}` }}>
+                    {f.label}
+                  </span>
+                  <span className="format-use">{f.use}</span>
+                </button>
+              </li>
+            ))}
           </ul>
           <p className="home-quick">
             <IconImport />
@@ -189,7 +185,7 @@ export function Home() {
                       <span className="project-ratio">{ratioLabel(p.width, p.height)}</span>
                       {p.duration > 0 && <span className="project-duration">{formatDuration(p.duration)}</span>}
                     </span>
-                    <span className="project-name">{p.name}</span>
+                    <span className="project-title">{p.name}</span>
                     <span className="project-meta">Edited {ago(p.modified)}</span>
                   </button>
                   <div className="project-actions">

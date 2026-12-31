@@ -1,12 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- RexCut app icon: three timeline clips, cut by the notched orange playhead. -->
-  <rect x="32" y="32" width="960" height="960" rx="216" fill="#17171a"/>
-  <rect x="36" y="36" width="952" height="952" rx="212" fill="none" stroke="#33333b" stroke-width="8"/>
-  <rect x="168" y="330" width="688" height="104" rx="26" fill="#ececef"/>
-  <rect x="168" y="472" width="560" height="104" rx="26" fill="#62626e"/>
-  <rect x="168" y="614" width="688" height="104" rx="26" fill="#3b3b44"/>
-  <!-- The gap around the playhead is the cut. -->
-  <rect x="551" y="300" width="90" height="460" fill="#17171a"/>
-  <path d="M526 196h140v96l-70 54-70-54z" fill="#ff6b3d"/>
-  <rect x="577" y="310" width="38" height="450" rx="19" fill="#ff6b3d"/>
+  <!-- RexCut app icon: an R that is also a T. rex. The leg is the jaw, cut loose from the stem. -->
+  <rect x="48" y="48" width="928" height="928" rx="196" fill="#ff6b3d"/>
+  <path transform="translate(176 176) scale(10.5)" fill="#17120f" fill-rule="evenodd" d="M4 5H37L42 10.5H51L60 19V33L53 43.5L46 33L39 43.5L32 33H19V59H4ZM28 14.5V24H43ZM24 38H28.5L37 48.5H54L60 59H40.5L24 42Z"/>
 </svg>

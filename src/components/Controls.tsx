@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "../store";
 
 interface SliderProps {
@@ -37,6 +37,11 @@ export function Slider({ label, value, min, max, step, display = 1, unit = "", r
     setText(null);
   };
 
+  const at = (v: number) => Math.min(1, Math.max(0, (v - min) / (max - min)));
+  // Values that go both ways fill from their zero, so the bar shows how far they were moved and in which direction.
+  const zero = min < 0 && max > 0 ? at(0) : 0;
+  const fill = { "--from": Math.min(zero, at(value)), "--to": Math.max(zero, at(value)) } as CSSProperties;
+
   return (
     <div className="field slider">
       <div className="field-head">
@@ -74,8 +79,10 @@ export function Slider({ label, value, min, max, step, display = 1, unit = "", r
         onPointerUp={end}
         onKeyDown={begin}
         onKeyUp={end}
+        onBlur={end}
+        onDoubleClick={() => reset !== undefined && onChange(reset)}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        style={{ ["--fill" as string]: `${Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100))}%` }}
+        style={fill}
       />
     </div>
   );
@@ -89,22 +96,4 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
       {label}
     </label>
   );
-}
-
-export function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  const id = useId();
-  const { begin, end } = useStore.getState();
-  return (
-    <div className="field color-field">
-      <label htmlFor={id}>{label}</label>
-      <input id={id} type="color" value={toHex(value)} onFocus={begin} onBlur={end} onChange={(e) => onChange(e.target.value)} />
-    </div>
-  );
-}
-
-function toHex(c: string): string {
-  if (/^#[0-9a-f]{6}$/i.test(c)) return c;
-  const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (m) return "#" + [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, "0")).join("");
-  return "#000000";
 }

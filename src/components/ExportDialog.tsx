@@ -8,6 +8,8 @@ import { cropProject } from "../lib/edit";
 import { formatDuration } from "../lib/time";
 import { Toggle } from "./Controls";
 import { IconCheck, IconClose, IconFolder } from "./Icons";
+import { FPS_OPTIONS, Select } from "./Select";
+import { DialogTitleBar } from "./TitleBar";
 
 type Phase = { kind: "setup" } | { kind: "running"; p: ExportProgress } | { kind: "done"; path: string; seconds: number } | { kind: "error"; message: string };
 
@@ -117,34 +119,20 @@ function ExportDialogInner() {
           <div className="form-grid">
             <div className="field">
               <label htmlFor="ex-res">Resolution</label>
-              <select id="ex-res" value={res} onChange={(e) => setRes(e.target.value)}>
-                {RESOLUTIONS.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label}
-                    {r.id === "project" ? ` (${project.width}×${project.height})` : ""}
-                  </option>
-                ))}
-              </select>
+              <Select
+                id="ex-res"
+                value={res}
+                options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.label, note: outputSize(project.width, project.height, r.id).join(" × ") }))}
+                onChange={setRes}
+              />
             </div>
             <div className="field">
               <label htmlFor="ex-fps">Frame rate</label>
-              <select id="ex-fps" value={fps} onChange={(e) => setFps(+e.target.value)}>
-                {[23.976, 24, 25, 29.97, 30, 50, 60].map((f) => (
-                  <option key={f} value={f}>
-                    {f} fps
-                  </option>
-                ))}
-              </select>
+              <Select id="ex-fps" value={fps} options={FPS_OPTIONS} fallback={`${fps} fps`} onChange={setFps} />
             </div>
             <div className="field">
               <label htmlFor="ex-codec">Format</label>
-              <select id="ex-codec" value={codec} onChange={(e) => setCodec(e.target.value as Codec)}>
-                {CODECS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label} (.{c.ext})
-                  </option>
-                ))}
-              </select>
+              <Select id="ex-codec" value={codec} options={CODECS.map((c) => ({ value: c.id, label: c.label, note: `.${c.ext}` }))} onChange={setCodec} />
               <small className="muted">{codecInfo.note}</small>
             </div>
             <div className="field">
@@ -247,6 +235,7 @@ function ExportDialogInner() {
           </footer>
         </div>
       )}
+      <DialogTitleBar />
     </dialog>
   );
 }

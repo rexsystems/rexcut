@@ -403,10 +403,11 @@ async fn thumbnails(ff: &Ffmpeg, src: &Path, dir: &Path, info: &MediaInfo) -> Re
     let tile_w = ((tile_h as f64 * aspect).round() as u32).clamp(24, 256) & !1;
     // One thumbnail every ~2 s, at most 80: enough detail for the timeline at any zoom.
     let count = ((info.duration / 2.0).ceil() as u32).clamp(1, 80);
-    let out = dir.join(format!("thumbs_{count}.jpg"));
+    let out = dir.join(format!("strip_{count}.jpg"));
     if !out.is_file() {
         let rate = count as f64 / info.duration.max(0.1);
-        let vf = format!("fps={rate:.6},scale={tile_w}:{tile_h}:force_original_aspect_ratio=increase,crop={tile_w}:{tile_h},tile={count}x1");
+        // Frames stop at the last keyframe; repeating it fills the strip, which would end in black otherwise.
+        let vf = format!("fps={rate:.6},scale={tile_w}:{tile_h}:force_original_aspect_ratio=increase,crop={tile_w}:{tile_h},tpad=stop=-1:stop_mode=clone,tile={count}x1");
         // Decoding keyframes only makes this roughly 10x faster on long files.
         let args: Vec<OsString> = vec![
             "-skip_frame".into(), "nokey".into(),

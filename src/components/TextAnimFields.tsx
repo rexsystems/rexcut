@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { TextAnim } from "../types";
 import { HIGHLIGHT_DEFAULT, WORD_ANIMS } from "../lib/textAnim";
-import { ColorField, Toggle } from "./Controls";
+import { ColorField } from "./ColorField";
+import { Toggle } from "./Controls";
 
 /** Pop-in, word animation and highlight colour; shared by the Text tab and the captions panel. */
 export function TextAnimFields({ value, onChange, heading }: { value: TextAnim | undefined; onChange: (a: TextAnim | undefined) => void; heading?: (text: string) => ReactNode }) {

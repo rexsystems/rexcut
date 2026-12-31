@@ -1,7 +1,9 @@
 import { useStore } from "../store";
 import { goHome, saveNow } from "../lib/actions";
 import { projectDuration } from "../lib/timeline";
-import { BrandMark, IconBack, IconCheck, IconExport, IconHelp, IconRedo, IconUndo } from "./Icons";
+import { BrandMark } from "./Brand";
+import { IconBack, IconCheck, IconExport, IconHelp, IconRedo, IconUndo } from "./Icons";
+import { TitleBar } from "./TitleBar";
 
 export function TopBar() {
   const name = useStore((s) => s.project.name);
@@ -28,7 +30,7 @@ export function TopBar() {
     );
 
   return (
-    <header className="topbar">
+    <TitleBar>
       <h1 className="sr-only">{name} in RexCut</h1>
       <button className="home-btn" onClick={goHome} title="Back to your projects">
         <IconBack />
@@ -67,6 +69,6 @@ export function TopBar() {
       <button className="btn primary" onClick={() => set({ exportOpen: true })} disabled={!hasContent} title={hasContent ? "Export video (Ctrl+E)" : "Add something to the timeline first"}>
         <IconExport /> Export
       </button>
-    </header>
+    </TitleBar>
   );
 }

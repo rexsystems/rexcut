@@ -4,6 +4,8 @@ import { api, isDesktop, onCaptionProgress, type CaptionModel, type CaptionModel
 import { audioClips } from "../engine/export";
 import { projectDuration } from "../lib/timeline";
 import type { TextAnim, TextStyle } from "../types";
+import { Toggle } from "./Controls";
+import { Select } from "./Select";
 import { TextAnimFields } from "./TextAnimFields";
 
 const LANGUAGES: [string, string][] = [
@@ -172,17 +174,9 @@ export function CaptionsPanel() {
         <>
           <div className="field">
             <label htmlFor="cap-lang">Spoken language</label>
-            <select id="cap-lang" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              {LANGUAGES.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
+            <Select id="cap-lang" value={language} options={LANGUAGES.map(([value, label]) => ({ value, label }))} searchLabel="Find a language" onChange={setLanguage} />
           </div>
-          <label className="check-row small">
-            <input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /> Write the captions in English
-          </label>
+          <Toggle label="Write the captions in English" checked={translate} onChange={setTranslate} />
 
           <h3 className="lib-sub">Accuracy</h3>
           <div className="chips" role="group" aria-label="Accuracy">

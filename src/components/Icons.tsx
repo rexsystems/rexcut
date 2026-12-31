@@ -244,17 +244,6 @@ export const IconHelp = () => (
     <circle cx="8" cy="11.6" r=".4" fill="currentColor" />
   </Svg>
 );
-export const BrandMark = () => (
-  <svg width="22" height="22" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
-    <rect x="32" y="32" width="960" height="960" rx="216" fill="#202024" />
-    <rect x="168" y="330" width="688" height="104" rx="26" fill="#ececef" />
-    <rect x="168" y="472" width="560" height="104" rx="26" fill="#62626e" />
-    <rect x="168" y="614" width="688" height="104" rx="26" fill="#3b3b44" />
-    <rect x="551" y="300" width="90" height="460" fill="#202024" />
-    <path d="M526 196h140v96l-70 54-70-54z" fill="#ff6b3d" />
-    <rect x="577" y="310" width="38" height="450" rx="19" fill="#ff6b3d" />
-  </svg>
-);
 
 /* Timeline tools and track controls. */
 export const IconPointer = () => (

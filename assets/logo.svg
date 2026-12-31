@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 308 64" width="308" height="64" fill-rule="evenodd">
+  <title>RexCut</title>
+  <!-- One color, so it reads on light and dark pages. The app draws the other letters in its text color. -->
+  <g fill="#ff6b3d">
+    <path d="M4 5H37L42 10.5H51L60 19V33L53 43.5L46 33L39 43.5L32 33H19V59H4ZM28 14.5V24H43ZM24 38H28.5L37 48.5H54L60 59H40.5L24 42Z"/>
+    <path d="M67 5H106L102 17.5H81.5V26H100V37H81.5V46.5H102L106 59H67Z"/>
+    <path d="M110 5H126.5L135 20.5L143.5 5H160L144 32L160 59H143.5L135 43.5L126.5 59H110L126 32Z"/>
+    <path d="M175 5H205L201 17.5H181.5L178.5 20.5V43.5L181.5 46.5H201L205 59H175L164 48V16Z"/>
+    <path d="M212 5H226.5V43.5L229.5 46.5H237.5L240.5 43.5V5H255V48L244 59H223L212 48Z"/>
+    <path d="M262 5H304V17.5H290.5V59H276V17.5H262Z"/>
+  </g>
+</svg>

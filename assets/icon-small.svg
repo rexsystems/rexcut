@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The app icon at 32px and below: one fang, wider gaps and a bigger glyph, so it does not fill in. -->
+  <rect x="32" y="32" width="960" height="960" rx="196" fill="#ff6b3d"/>
+  <path transform="translate(112 112) scale(12.5)" fill="#17120f" fill-rule="evenodd" d="M3 4H43L60 17V32L51 45L43 32H20V60H3ZM29 14V22.5H44ZM26 38H33L41 48H53L61 60H40.5L26 42Z"/>
+</svg>

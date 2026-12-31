@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { FfmpegStatus } from "./api";
+import type { Question } from "./components/ConfirmDialog";
 import type { Clip, Media, MediaPatch, Project, TextStyle, Track, TrackKind, Transition } from "./types";
 import {
   DEFAULT_TEXT,
@@ -156,6 +157,10 @@ interface State {
   lifted: string[];
   /** A track or marker whose name is being typed in place. */
   renaming: { kind: "track" | "marker"; id: string } | null;
+  /** The app window fills the screen, so its title bar offers Restore instead of Maximize. */
+  maximized: boolean;
+  /** A yes-or-no question waiting for its answer. */
+  question: (Question & { resolve: (yes: boolean) => void }) | null;
 }
 
 interface Actions {
@@ -293,6 +298,9 @@ function normalize(p: Project, keepTracks = false) {
   }
 }
 
+/** Cached thumbnails and waveforms can arrive before the file they belong to; they wait here for it. */
+const early = new Map<string, MediaPatch>();
+
 export const useStore = create<Store>((set, get) => ({
   project: newProject(),
   media: {},
@@ -329,6 +337,8 @@ export const useStore = create<Store>((set, get) => ({
   dragGhost: null,
   lifted: [],
   renaming: null,
+  maximized: false,
+  question: null,
 
   update(recipe, opts) {
     const s = get();
@@ -392,7 +402,8 @@ export const useStore = create<Store>((set, get) => ({
     const order = s.mediaOrder.slice();
     for (const m of list) {
       if (!media[m.id]) order.push(m.id);
-      media[m.id] = { ...media[m.id], ...m, missing: false };
+      media[m.id] = { ...media[m.id], ...m, ...early.get(m.id), missing: false };
+      early.delete(m.id);
     }
     set({ media, mediaOrder: order });
   },
@@ -400,7 +411,10 @@ export const useStore = create<Store>((set, get) => ({
   patchMedia(p) {
     const s = get();
     const cur = s.media[p.id];
-    if (!cur) return;
+    if (!cur) {
+      early.set(p.id, { ...early.get(p.id), ...p });
+      return;
+    }
     set({ media: { ...s.media, [p.id]: { ...cur, ...p } } });
   },
 

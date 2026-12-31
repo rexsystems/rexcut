@@ -12,7 +12,9 @@ import { Timeline, laneAt, timeAtX } from "./components/Timeline";
 import { Tooltips } from "./components/Tooltip";
 import { ExportDialog } from "./components/ExportDialog";
 import { IconClose } from "./components/Icons";
-import { Home } from "./components/Home";
+import { Home, HomeBar } from "./components/Home";
+import { useWindowFrame } from "./components/TitleBar";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ContextMenu } from "./components/ContextMenu";
 import { EditorTour, ShortcutsDialog, Welcome, maybeStartTour } from "./components/Onboarding";
 import { clipEnd } from "./lib/timeline";
@@ -21,6 +23,7 @@ export function App() {
   const view = useStore((s) => s.view);
   const [dropping, setDropping] = useState(false);
   useDesktopIntegration(setDropping);
+  useWindowFrame();
   useEffect(() => startAutosave(), []);
 
   return (
@@ -30,6 +33,7 @@ export function App() {
       <Tooltips />
       <EditorTour />
       <ShortcutsDialog />
+      <ConfirmDialog />
       {dropping && view === "editor" && (
         <div className="drop-overlay" aria-hidden="true">
           <p>Drop to import</p>
@@ -51,8 +55,11 @@ function HomeShell() {
   const importing = useStore((s) => s.importing);
   return (
     <div className="home-shell">
+      <HomeBar />
       <FfmpegBanner />
-      <Home />
+      <div className="home-scroll">
+        <Home />
+      </div>
       <Welcome />
       {importing > 0 && (
         <div className="home-drop" role="status">

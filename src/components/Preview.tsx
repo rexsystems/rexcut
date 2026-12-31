@@ -6,6 +6,7 @@ import { animated, setPropAt } from "../lib/keyframes";
 import { ASPECT_PRESETS, clipEnd, isVisual, projectDuration } from "../lib/timeline";
 import { formatTime } from "../lib/time";
 import { IconFrameBack, IconFrameForward, IconFullscreen, IconPause, IconPlay } from "./Icons";
+import { RatioIcon, Select } from "./Select";
 
 /** Preview renders at most this many pixels on the long side; enough for a sharp monitor without wasting GPU. */
 const MAX_PREVIEW = 1920;
@@ -27,8 +28,10 @@ export function Preview() {
   useLayoutEffect(() => {
     const el = wrapRef.current!;
     const fit = () => {
-      const r = el.getBoundingClientRect();
-      const k = Math.min(r.width / width, r.height / height);
+      const pad = getComputedStyle(el);
+      const w = el.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+      const h = el.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
+      const k = Math.min(w / width, h / height);
       setSize({ w: Math.max(1, Math.floor(width * k)), h: Math.max(1, Math.floor(height * k)) });
     };
     fit();
@@ -285,25 +288,20 @@ function RatioSelect() {
   return (
     <div className="ratio-select">
       <label htmlFor="ratio-select">Ratio</label>
-      <select
+      <Select
         id="ratio-select"
         value={cur?.label ?? "custom"}
-        onChange={(e) => {
-          const a = ASPECT_PRESETS.find((x) => x.label === e.target.value);
+        fallback={`${w}×${h}`}
+        options={ASPECT_PRESETS.map((a) => ({ value: a.label, label: a.label, note: a.hint, icon: <RatioIcon w={a.w} h={a.h} /> }))}
+        onChange={(label) => {
+          const a = ASPECT_PRESETS.find((x) => x.label === label);
           if (a)
             update((p) => {
               p.width = a.w;
               p.height = a.h;
             });
         }}
-      >
-        {!cur && <option value="custom">{w}×{h}</option>}
-        {ASPECT_PRESETS.map((a) => (
-          <option key={a.label} value={a.label} title={a.hint}>
-            {a.label}
-          </option>
-        ))}
-      </select>
+      />
     </div>
   );
 }

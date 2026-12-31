@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../store";
-import { BrandMark, IconClose, IconExport, IconFilm, IconImport, IconSplit } from "./Icons";
+import { BrandMark } from "./Brand";
+import { IconClose, IconExport, IconFilm, IconImport, IconSplit } from "./Icons";
+import { DialogTitleBar } from "./TitleBar";
 
 /* ---------- First-run flags ---------- */
 
@@ -81,12 +83,8 @@ export function Welcome() {
         <IconClose />
       </button>
       <div className="welcome-hero">
-        <span className="welcome-mark" aria-hidden="true">
-          <BrandMark />
-        </span>
-        <h2 id="welcome-title">
-          Welcome to Rex<span>Cut</span>
-        </h2>
+        <BrandMark size={64} />
+        <h2 id="welcome-title">Welcome to RexCut</h2>
         <p className="muted">A fast, free video editor. Four steps from raw clips to a finished video.</p>
       </div>
       <ol className="welcome-steps">
@@ -96,9 +94,7 @@ export function Welcome() {
               {s.icon}
             </span>
             <span className="welcome-step-text">
-              <strong>
-                <span className="welcome-step-n">{i + 1}</span> {s.title}
-              </strong>
+              <strong>{s.title}</strong>
               <span className="muted">{s.text}</span>
             </span>
           </li>
@@ -113,6 +109,7 @@ export function Welcome() {
         </button>
       </footer>
       <p className="welcome-note muted small">A short tour starts when you open your first project. You can replay it any time from the ? button.</p>
+      <DialogTitleBar />
     </dialog>
   );
 }
@@ -262,6 +259,7 @@ export function EditorTour() {
       ) : (
         <div className="tour-dim" aria-hidden="true" />
       )}
+      <DialogTitleBar />
       <div ref={cardRef} className="tour-card" style={{ left: cardPos.left, top: cardPos.top, width: CARD_W }}>
         <div className="tour-head">
           <span className="tour-count">
@@ -377,7 +375,7 @@ export function ShortcutsDialog() {
   useEffect(() => {
     if (!open) return;
     ref.current?.showModal();
-    ref.current?.querySelector<HTMLButtonElement>(".dialog-foot .btn.primary")?.focus();
+    ref.current?.querySelector<HTMLButtonElement>(".dialog-foot .btn.primary")?.focus({ preventScroll: true });
   }, [open]);
   const close = () => useStore.getState().set({ helpOpen: false });
   if (!open) return null;
@@ -424,6 +422,7 @@ export function ShortcutsDialog() {
           </button>
         </footer>
       </div>
+      <DialogTitleBar />
     </dialog>
   );
 }

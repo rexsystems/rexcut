@@ -1,4 +1,4 @@
-# RexCut
+# <img src="assets/logo.svg" alt="RexCut" height="48">
 
 A fast, simple video editor for Windows, macOS and Linux. Free and open source under the AGPL-3.0.
 

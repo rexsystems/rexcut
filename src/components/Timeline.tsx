@@ -44,7 +44,7 @@ import {
   IconZoomOut,
 } from "./Icons";
 
-export const HEAD_W = 176;
+export const HEAD_W = 204;
 const RULER_H = 30;
 const SNAP_PX = 9;
 
@@ -59,9 +59,9 @@ const TOOL_ICONS: Record<Tool, () => React.JSX.Element> = {
 
 export function trackHeight(t: Track) {
   if (t.height) return t.height;
-  if (t.main) return 68;
-  if (t.kind === "visual") return 54;
-  if (t.kind === "audio") return 48;
+  if (t.main) return 96;
+  if (t.kind === "visual") return 72;
+  if (t.kind === "audio") return 60;
   return 36;
 }
 
@@ -523,7 +523,7 @@ function TimelineToolbar() {
         <label className="sr-only" htmlFor="zoom-range">
           Timeline zoom
         </label>
-        <input id="zoom-range" type="range" min={0} max={1} step={0.001} value={Math.log(zoom / 2) / Math.log(300)} onChange={(e) => s.setZoom(2 * Math.pow(300, +e.target.value))} data-tip="Zoom (Ctrl + mouse wheel)" />
+        <input id="zoom-range" type="range" min={0} max={1} step={0.001} value={Math.log(zoom / 2) / Math.log(300)} style={{ ["--to" as string]: Math.log(zoom / 2) / Math.log(300) }} onChange={(e) => s.setZoom(2 * Math.pow(300, +e.target.value))} data-tip="Zoom (Ctrl + mouse wheel)" />
         <button className="icon-btn" onClick={() => s.setZoom(zoom * 1.4)} aria-label="Zoom in" data-tip="Zoom in (+)">
           <IconZoomIn />
         </button>
@@ -1144,6 +1144,7 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
   const missing = media?.missing || (clip.kind !== "text" && !media);
   const label = clip.kind === "text" ? clip.text?.content.split("\n")[0] || "Text" : (media?.name ?? "Missing media");
   const showWaveStrip = clip.kind === "video" && !!media?.waveform && clip.volume > 0 && ch >= 40;
+  const waveH = showWaveStrip ? Math.round(ch * 0.4) : 0;
   const prevTouch = index > 0 && Math.abs(clipEnd(track.clips[index - 1]) - clip.start) < edit.TOUCH;
   const trimTip =
     tool === "roll"
@@ -1196,10 +1197,10 @@ const ClipView = memo(function ClipView({ clip, index, track, media, zoom, heigh
         }
       }}
     >
-      {clip.kind === "video" && media?.thumbs && <Thumbnails clip={clip} media={media} zoom={zoom} height={showWaveStrip ? ch - 14 : ch} vp={vp} x={x} />}
+      {clip.kind === "video" && media?.thumbs && <Thumbnails clip={clip} media={media} zoom={zoom} height={ch - waveH} vp={vp} x={x} />}
       {clip.kind === "image" && media?.previewUrl && <div className="clip-image" style={{ backgroundImage: `url("${media.previewUrl}")`, backgroundSize: `auto ${ch}px` }} />}
       {clip.kind === "audio" && media?.waveform && <WaveformView clip={clip} media={media} zoom={zoom} height={ch} top={0} vp={vp} x={x} />}
-      {showWaveStrip && <WaveformView clip={clip} media={media!} zoom={zoom} height={14} top={ch - 14} vp={vp} x={x} strip />}
+      {showWaveStrip && <WaveformView clip={clip} media={media!} zoom={zoom} height={waveH} top={ch - waveH} vp={vp} x={x} strip />}
       {clip.color && <span className="clip-color" aria-hidden="true" />}
       <span className="clip-label">
         {clip.linkId && (
@@ -1625,14 +1626,15 @@ function WaveformView({ clip, media, zoom, height, top, vp, x, strip }: { clip: 
     ctx.fillStyle = getComputedStyle(c).color;
     const pps = peaks.peaksPerSecond;
     const mid = strip ? height / 2 : height / 2 + 7;
-    const amp = strip ? height / 2 - 1 : (height - 18) / 2;
+    const amp = strip ? height / 2 - 3 : (height - 18) / 2;
     const gain = Math.min(2, clip.volume);
     for (let px = 0; px < cw; px++) {
       const t0 = clip.inPoint + ((from + px) / zoom) * clip.speed;
       const t1 = clip.inPoint + ((from + px + 1) / zoom) * clip.speed;
       let peak = 0;
       for (let i = Math.floor(t0 * pps); i <= Math.floor(t1 * pps); i++) peak = Math.max(peak, peaks.peaks[i] ?? 0);
-      const v = Math.min(1, (peak / 255) * gain) * amp;
+      // The stored peaks are square roots, which flattens speech and music into a band; this brings the shape back.
+      const v = Math.min(1, (peak / 255) ** 1.5 * gain) * amp;
       ctx.fillRect(px, mid - v, 1, Math.max(1, v * 2));
     }
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1713,7 +1715,11 @@ function Playhead({ zoom }: { zoom: number }) {
 function StatusBar() {
   const tool = useStore((s) => s.tool);
   const count = useStore((s) => s.selection.length);
-  const span = useStore((s) => (s.selection.length ? edit.spanOf(s.project, s.selection) : null));
+  // A number, not the span itself: a selector that returns a new object every time re-renders forever.
+  const selected = useStore((s) => {
+    const span = edit.spanOf(s.project, s.selection);
+    return span ? span.end - span.start : null;
+  });
   const total = useStore((s) => projectDuration(s.project));
   const range = useStore((s) => s.project.range);
   const fps = useStore((s) => s.project.fps);
@@ -1727,7 +1733,7 @@ function StatusBar() {
         <b>{info.name}</b>
         <span className="st-hint">{info.hint}</span>
       </span>
-      <span className="st-sel">{count ? `${count} clip${count === 1 ? "" : "s"} selected${span ? ` · ${formatTime(span.end - span.start, fps)}` : ""}` : "Click a clip to select it, or drag on empty space to select several"}</span>
+      <span className="st-sel">{count ? `${count} clip${count === 1 ? "" : "s"} selected${selected !== null ? ` · ${formatTime(selected, fps)}` : ""}` : "Click a clip to select it, or drag on empty space to select several"}</span>
       <span className="st-right">
         {rate !== 0 && rate !== 1 && <b className="st-rate">{rate > 0 ? "▶" : "◀"} {Math.abs(rate)}×</b>}
         {range && <span className="st-range">In–out {formatTime(range.end - range.start, fps)}</span>}
